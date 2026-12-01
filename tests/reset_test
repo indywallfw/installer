@@ -1,0 +1,140 @@
+#!/usr/libexec/atf-sh
+
+# Copyright (c) 2026 Indywall
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+#
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+
+# src/opnsense-reset.sh ("Password Reset" in the installer menu) with stub
+# dialogs, one fake disk and a fake importer that records how it was
+# called and what it read. The password rules are those of a new install
+# (rootpass_test).
+
+reset_setup()
+{
+	. "$(atf_get_srcdir)/stubs.subr"
+	stub_setup
+	cat > ${WORK}/subr <<EOF2
+. ${SRC}/opnsense.subr.sh
+opnsense_load_disks() { OPNSENSE_SDISKS="ada0 Disk"; OPNSENSE_SPOOLS=; }
+OPNSENSE_IMPORTER=${WORK}/bin/opnsense-importer
+EOF2
+	export OPNSENSE_SUBR=${WORK}/subr
+	cat > ${WORK}/bin/opnsense-importer <<'EOF2'
+#!/bin/sh
+echo "$*" >> ${STUB}/importer.args
+cat > ${STUB}/importer.stdin
+EOF2
+	# the disk menu runs through "xargs -o", which needs a terminal
+	cat > ${WORK}/bin/xargs <<'EOF2'
+#!/bin/sh
+[ "${1}" = "-o" ] && shift
+exec /usr/bin/xargs "$@"
+EOF2
+	chmod +x ${WORK}/bin/opnsense-importer ${WORK}/bin/xargs
+}
+
+atf_test_case reset_password
+reset_password_head()
+{
+	atf_set descr "a good password typed twice is handed to the importer for the chosen disk"
+}
+reset_password_body()
+{
+	reset_setup
+	answer "0|ada0" "0|Corr3ct horse" "0|Corr3ct horse"
+	run_script opnsense-reset
+	atf_check_equal 0 $?
+	atf_check -o inline:'-p ada0\n' cat ${STUB}/importer.args
+	atf_check -o inline:'Corr3ct horse\n' cat ${STUB}/importer.stdin
+	dialogs --msgbox > msg
+	atf_check -o match:'Password reset completed' cat msg
+}
+
+atf_test_case minimum_length
+minimum_length_head()
+{
+	atf_set descr "a reset password needs 8 characters"
+}
+minimum_length_body()
+{
+	reset_setup
+	answer "0|ada0" "0|" "0|1234567" "0|12345678" "0|12345678"
+	run_script opnsense-reset
+	dialogs --msgbox > msg
+	atf_check_equal 2 $(grep -c 'The password needs at least 8 characters\.' msg)
+	atf_check -o inline:'12345678\n' cat ${STUB}/importer.stdin
+}
+
+atf_test_case default_passwords
+default_passwords_head()
+{
+	atf_set descr "the public default passwords indywall and opnsense are refused on reset"
+}
+default_passwords_body()
+{
+	reset_setup
+	answer "0|ada0" "0|indywall" "0|opnsense" "0|indywall2026" "0|indywall2026"
+	run_script opnsense-reset
+	dialogs --msgbox > msg
+	atf_check -o match:'"indywall" is a default password\. Choose another\.' cat msg
+	atf_check -o match:'"opnsense" is a default password\. Choose another\.' cat msg
+	atf_check -o inline:'indywall2026\n' cat ${STUB}/importer.stdin
+}
+
+atf_test_case mismatch
+mismatch_head()
+{
+	atf_set descr "two different passwords are refused and both asked again"
+}
+mismatch_body()
+{
+	reset_setup
+	answer "0|ada0" "0|password-one" "0|password-two" "0|password-two" "0|password-two"
+	run_script opnsense-reset
+	dialogs --msgbox > msg
+	atf_check -o match:'The entered passwords did not match\.' cat msg
+	atf_check -o inline:'password-two\n' cat ${STUB}/importer.stdin
+	atf_check_equal 1 $(wc -l < ${STUB}/importer.args)
+}
+
+atf_test_case cancel
+cancel_head()
+{
+	atf_set descr "Cancel at the password question resets nothing"
+}
+cancel_body()
+{
+	reset_setup
+	answer "0|ada0" "1|"
+	run_script opnsense-reset
+	atf_check_equal 0 $?
+	atf_check -s exit:1 test -e ${STUB}/importer.args
+}
+
+atf_init_test_cases()
+{
+	atf_add_test_case reset_password
+	atf_add_test_case minimum_length
+	atf_add_test_case default_passwords
+	atf_add_test_case mismatch
+	atf_add_test_case cancel
+}

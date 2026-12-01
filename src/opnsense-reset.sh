@@ -24,51 +24,70 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 
-. /usr/libexec/bsdinstall/opnsense.subr || exit 1
+# the tests point OPNSENSE_SUBR at stubs; the installer image never sets it
+. ${OPNSENSE_SUBR:-/usr/libexec/bsdinstall/opnsense.subr} || exit 1
+
+TITLE="Reset Password"
+
+# same rules as a new install (opnsense-rootpass.sh): the defaults of a new
+# system ("indywall") and of OPNsense are public, so neither may come back
+MINLEN=8
 
 opnsense_load_disks
 
 PASS1=$(mktemp /tmp/passwd.XXXXXX)
 PASS2=$(mktemp /tmp/passwd.XXXXXX)
-PASSIN=
-PASSOK=
+trap 'rm -f ${PASS1} ${PASS2}' EXIT
 
-[ -z "${OPNSENSE_SDISKS}${OPNSENSE_SPOOLS}" ] && opnsense_fatal "Reset Password" "No suitable disks found in the system"
+[ -z "${OPNSENSE_SDISKS}${OPNSENSE_SPOOLS}" ] && opnsense_fatal "${TITLE}" "No suitable disks found in the system"
 
 exec 5>&1
 DISK=`echo ${OPNSENSE_SDISKS} ${OPNSENSE_SPOOLS} | xargs -o bsddialog --backtitle "Indywall Installer" \
-	--title "Reset Password" --cancel-label "Cancel" \
+	--title "${TITLE}" --cancel-label "Cancel" \
 	--menu "Please select a disk to continue." \
 	0 0 0 2>&1 1>&5` || exit 1
 exec 5>&-
 
-[ -z "${DISK}" ] && opnsense_fatal "Reset Password" "No valid disk was selected"
+[ -z "${DISK}" ] && opnsense_fatal "${TITLE}" "No valid disk was selected"
 
-while [ -z "${PASSIN}" ]; do
-	if ! bsddialog --backtitle "Indywall Installer" --title "Reset Password" --clear --insecure "${@}" \
+notice()
+{
+	bsddialog --backtitle "Indywall Installer" --title "${TITLE}" "${@}" \
+	    --ok-label "Back" --msgbox "${NOTICE}" 6 50
+}
+
+while :; do
+	if ! bsddialog --backtitle "Indywall Installer" --title "${TITLE}" --clear --insecure "${@}" \
 	    --passwordbox "Please select a password for the\nsystem management account (root):" 9 40 2> ${PASS1}; then
-	    exit 0
+		exit 0
 	fi
 	PASSIN=$(cat ${PASS1})
-done
-
-while [ -z "${PASSOK}" ]; do
-	if ! bsddialog --backtitle "Indywall Installer" --title "Reset Password" --clear --insecure "${@}" \
+	if [ ${#PASSIN} -lt ${MINLEN} ]; then
+		NOTICE="The password needs at least ${MINLEN} characters."
+		notice "${@}"
+		continue
+	fi
+	case "${PASSIN}" in
+	indywall|opnsense)
+		NOTICE="\"${PASSIN}\" is a default password. Choose another."
+		notice "${@}"
+		continue
+		;;
+	esac
+	if ! bsddialog --backtitle "Indywall Installer" --title "${TITLE}" --clear --insecure "${@}" \
 	    --passwordbox "Please confirm the password for the\nsystem management account (root):" 9 40 2> ${PASS2}; then
-	    exit 0
+		continue
 	fi
-	PASSOK=$(cat ${PASS2})
+	if ! diff -q ${PASS1} ${PASS2} > /dev/null; then
+		NOTICE="The entered passwords did not match."
+		notice "${@}"
+		continue
+	fi
+	break
 done
 
-if diff -q ${PASS1} ${PASS2}; then
-	if (cat ${PASS1}; echo) | ${OPNSENSE_IMPORTER} -p ${DISK} 2>&1; then
-		opnsense_info "Reset Password" "Password reset completed"
-	else
-		opnsense_fatal "Reset Password" "Password reset failed"
-	fi
+if (cat ${PASS1}; echo) | ${OPNSENSE_IMPORTER} -p ${DISK} 2>&1; then
+	opnsense_info "${TITLE}" "Password reset completed"
 else
-	bsddialog --backtitle "Indywall Installer" --title "Reset Password" "${@}" \
-	    --ok-label "Back" --msgbox "The entered passwords did not match." 5 40
+	opnsense_fatal "${TITLE}" "Password reset failed"
 fi
-
-rm -f /tmp/passwd.*
