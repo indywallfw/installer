@@ -190,3 +190,14 @@ arp_answers()
 {
 	echo "${1} ${2}" >> ${STUB}/arp
 }
+
+# php_extensions <php>: skip the test unless <php> has the extensions the
+# installer's PHP code uses (an installed firewall has them; FreeBSD's
+# php85 package alone does not: php85-simplexml, php85-filter). Without
+# them simplexml_load_file() is missing, and the root password check falls
+# back to its safe answer ("default"), so a test would fail misleadingly.
+php_extensions()
+{
+	"${1}" -r 'exit(extension_loaded("simplexml") && extension_loaded("filter") ? 0 : 1);' || \
+	    atf_skip "php needs the SimpleXML and filter extensions (pkg install php85-simplexml php85-filter)"
+}

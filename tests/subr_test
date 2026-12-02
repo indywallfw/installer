@@ -251,6 +251,7 @@ rootpass_setup()
 {
 	subr_setup
 	PHP=$(command -v php) || atf_skip "php is needed (pkg install php85)"
+	php_extensions ${PHP}
 	HASH_DEFAULT=$(${PHP} -r 'echo password_hash("indywall", PASSWORD_BCRYPT);')
 	HASH_OWN=$(${PHP} -r 'echo password_hash("An0ther-pass", PASSWORD_BCRYPT);')
 	mkdir -p ${BSDINSTALL_CHROOT}/conf

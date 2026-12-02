@@ -472,6 +472,7 @@ php_save_head()
 php_save_body()
 {
 	lan_setup
+	php_extensions php
 	# the real php with a configuration class that loads and saves a copy
 	# of the default configuration's relevant part
 	cat > config.xml <<'EOF'
