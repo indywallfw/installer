@@ -31,7 +31,8 @@ jobs:
           release: '15.1'
           usesh: true
           run: |
-            # php for the root password check (opnsense_rootpass_default), python3
-            # for the ARP probe tests (arpprobe_test)
-            env ASSUME_ALWAYS_YES=yes pkg install -y php85 python3
+            # php with SimpleXML and filter for the root password check and the
+            # LAN address save (an installed firewall has them; php85 alone does
+            # not), python3 for the ARP probe tests (arpprobe_test)
+            env ASSUME_ALWAYS_YES=yes pkg install -y php85 php85-simplexml php85-filter python3
             make test

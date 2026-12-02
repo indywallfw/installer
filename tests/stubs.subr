@@ -130,10 +130,13 @@ run_script()
 #                             <0xnetmask>", default 10.23.5.1/24), hn1 is
 #                             WAN with FAKE_WAN (none by default); other
 #                             devices do not exist
-#   arp -n <address>          the MAC address in stub/arp ("<address> <MAC>"
-#                             lines), else incomplete; arp -d is logged
-#   route, ping               logged; route fails with FAKE_ROUTE_FAIL set
-#   dmesg                     stub/dmesg
+#   the ARP probe             (OPNSENSE_ARPPROBE) "<device> <address>" logged
+#                             to stub/arpprobe.log; prints the MAC address in
+#                             stub/arp ("<address> <MAC>" lines, arp_answers)
+#                             and exits 0, else exits 1 (nobody answered);
+#                             exits 2 (cannot probe) for devices other than
+#                             hn0/hn1; FAKE_PROBE_EXIT makes it fail with
+#                             that status
 net_stubs()
 {
 	cat > ${WORK}/bin/ifconfig <<'STUB'
@@ -155,34 +158,24 @@ echo "${1}: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metri
 [ -z "${ADDR}" ] || echo "	inet ${ADDR% *} netmask ${ADDR#* } broadcast 192.0.2.255"
 exit 0
 STUB
-	cat > ${WORK}/bin/arp <<'STUB'
+	cat > ${WORK}/bin/arpprobe <<'STUB'
 #!/bin/sh
-echo "$*" >> ${STUB}/arp.log
-if [ "${1}" = -n ]; then
-	MAC=$(awk -v ip="${2}" '$1 == ip { print $2 }' ${STUB}/arp 2> /dev/null)
-	if [ -n "${MAC}" ]; then
-		echo "? (${2}) at ${MAC} on hn0 expires in 1200 seconds [ethernet]"
-	else
-		echo "? (${2}) at (incomplete) on hn0 expired [ethernet]"
-	fi
-fi
-exit 0
+echo "$*" >> ${STUB}/arpprobe.log
+[ -z "${FAKE_PROBE_EXIT}" ] || exit ${FAKE_PROBE_EXIT}
+# like the real probe: no such device, cannot probe
+case "${1}" in
+hn0|hn1)
+	;;
+*)
+	exit 2
+	;;
+esac
+MAC=$(awk -v ip="${2}" '$1 == ip { print $2 }' ${STUB}/arp 2> /dev/null)
+[ -n "${MAC}" ] || exit 1
+echo "${MAC}"
 STUB
-	cat > ${WORK}/bin/route <<'STUB'
-#!/bin/sh
-echo "$*" >> ${STUB}/route.log
-[ -z "${FAKE_ROUTE_FAIL}" ] || exit 1
-STUB
-	cat > ${WORK}/bin/ping <<'STUB'
-#!/bin/sh
-echo "$*" >> ${STUB}/ping.log
-exit 2
-STUB
-	cat > ${WORK}/bin/dmesg <<'STUB'
-#!/bin/sh
-cat ${STUB}/dmesg 2> /dev/null
-STUB
-	chmod +x ${WORK}/bin/ifconfig ${WORK}/bin/arp ${WORK}/bin/route ${WORK}/bin/ping ${WORK}/bin/dmesg
+	chmod +x ${WORK}/bin/ifconfig ${WORK}/bin/arpprobe
+	export OPNSENSE_ARPPROBE=${WORK}/bin/arpprobe
 }
 
 # arp_answers <address> <MAC>: a device on the LAN answers for <address>
