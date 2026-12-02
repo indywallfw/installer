@@ -54,6 +54,11 @@ stub_setup()
 	export STUB
 	export BSDINSTALL_CHROOT=${WORK}/root
 	export PATH=${WORK}/bin:${PATH}
+	# the install media's saved LAN address and the address the installer
+	# took on the live LAN: in the work directory, never the host's /tmp
+	export OPNSENSE_LIVE_LAN=${WORK}/live-lan
+	export OPNSENSE_LAN_CLAIMED=${WORK}/lan-claimed
+	export OPNSENSE_LAN_PAUSE=0
 
 	cat > ${WORK}/bin/bsddialog <<'EOF'
 #!/bin/sh

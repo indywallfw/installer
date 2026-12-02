@@ -23,16 +23,25 @@ After the system is copied, the Final Configuration menu offers:
   network (`.100` to `.199` of the address's /24, or `.10` to `.99` when
   the firewall's own address is in that range). Prefix lengths 8 to 24
   are accepted; a network that overlaps the WAN address the live system
-  has is refused. IPv6 on LAN (tracking WAN) is not changed. When the
-  live system's WAN got an address inside the LAN network (the default
-  network is already in use upstream), the step opens by itself after the
-  root password, the menu marks it "Change required" and Complete Install
-  asks to change it. The same happens when another device on the LAN
-  already has the address, and an address another device has is refused:
-  the installer asks for it on the LAN with ARP (devices answer even when
-  they ignore ping), through a temporary host route that it removes again;
-  for the live system's own address (the default 10.23.5.1) the kernel's
-  report of another device using it counts.
+  has is refused. IPv6 on LAN (tracking WAN) is not changed.
+
+  The install media's LAN is on a random link-local address (core's
+  `rc.syshook.d/early/20-livemode-lan`), so the live system never holds
+  the address the installed firewall gets and serves no DHCP. Right after
+  the root password (`opnsense-lan --auto`) the installer checks that
+  address, 10.23.5.1/24 unless an imported configuration had another, on
+  the LAN with ARP (devices answer even when they ignore ping; a temporary
+  host route that it removes again). When it is free it is written into
+  the installed system and taken on the live LAN at once, without a
+  question, so another image being installed sees it in use. Only an
+  address another device has, or a network that overlaps the WAN address
+  the live system got, is asked about, with the reason. The menu item
+  can change it any time (the new address is checked and taken the same
+  way, the old one given up), and Complete Install repeats the automatic
+  step while the installed system would still have the link-local
+  address: the installed firewall always boots on its own LAN address and
+  needs nothing on the console. "Use it anyway" gives a clashing address
+  without taking it, for a firewall that will run on another network.
 - **GeoIP Database**: enter a MaxMind GeoLite2 account ID and license key
   for country blocking (`opnsense-geoip.sh`). The Indywall plugin then
   downloads the database at first boot and keeps it current daily.
