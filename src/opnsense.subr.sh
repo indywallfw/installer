@@ -257,10 +257,14 @@ OPNSENSE_ARPPROBE=${OPNSENSE_ARPPROBE:-/usr/libexec/bsdinstall/opnsense-arpprobe
 # program, probe error): the installer must not stop there.
 opnsense_lan_taken()
 {
-	[ -n "${1}" -a -n "${2}" -a -x "${OPNSENSE_ARPPROBE}" ] || return 1
-	_LT_MAC=$(${OPNSENSE_ARPPROBE} "${2}" "${1}" 2> /dev/null) || return 1
-	[ -n "${_LT_MAC}" ] || return 1
-	echo "${_LT_MAC}"
+	case "${1}" in
+	169.254.*)
+		opnsense_ip2int "${1}" > /dev/null
+		;;
+	*)
+		return 1
+		;;
+	esac
 }
 
 # opnsense_ip_in_use <address> <LAN device>: another device on the LAN
