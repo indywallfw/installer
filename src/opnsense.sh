@@ -423,6 +423,12 @@ lan_conflict() {
 	(. /usr/libexec/bsdinstall/opnsense.subr || exit 1; opnsense_lan_conflict)
 }
 
+# another device on LAN already has the installed system's LAN address
+# (e.g. a router at 10.23.5.1): prints "<address> <MAC address>"
+lan_taken() {
+	(. /usr/libexec/bsdinstall/opnsense.subr || exit 1; opnsense_lan_current_taken)
+}
+
 finalconfig() {
 	ROOTPASS="Change root password"
 	if rootpass_default; then
@@ -432,6 +438,11 @@ finalconfig() {
 	CONFLICT=$(lan_conflict)
 	if [ -n "${CONFLICT}" ]; then
 		LANADDR="Change required: ${CONFLICT% *} is in use on WAN"
+	else
+		TAKEN=$(lan_taken)
+		if [ -n "${TAKEN}" ]; then
+			LANADDR="Change required: ${TAKEN% *} is used by another device"
+		fi
 	fi
 	exec 5>&1
 	REVISIT=$(bsddialog --backtitle "Indywall Installer" \
@@ -477,6 +488,11 @@ finalconfig() {
 		    "The LAN network of this firewall is already in use on the WAN side,\nso LAN and WAN would clash here. Keep it only if the firewall\nwill run on another network. Change the LAN address now?" 9 72; then
 			bsdinstall opnsense-lan
 			finalconfig
+		elif TAKEN=$(lan_taken) && bsddialog --backtitle "Indywall Installer" \
+		    --title "LAN Address" --yes-label "Change it" --no-label "Keep it" --yesno \
+		    "The LAN address ${TAKEN% *} of this firewall is already used by another\ndevice on LAN (MAC address ${TAKEN#* }). Keep it only if this\nfirewall replaces that device. Change the LAN address now?" 9 76; then
+			bsdinstall opnsense-lan
+			finalconfig
 		fi
 		;;
 	esac
@@ -487,8 +503,9 @@ if rootpass_default; then
 	bsdinstall opnsense-rootpass
 fi
 
-# nor a LAN network that is already in use where it is installed
-if [ -n "$(lan_conflict)" ]; then
+# nor a LAN network that is already in use where it is installed, or a LAN
+# address another device already has
+if [ -n "$(lan_conflict)" ] || [ -n "$(lan_taken)" ]; then
 	bsdinstall opnsense-lan
 fi
 

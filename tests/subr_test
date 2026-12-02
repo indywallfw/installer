@@ -455,12 +455,97 @@ lan_conflict_none_body()
 	atf_check -o empty cat subr.out
 }
 
+# lan_taken_setup: lan_conflict_setup and an ARP probe that logs "<device>
+# <address>" and answers with the MAC of FAKE_TAKEN ("<address>=<MAC> ...")
+lan_taken_setup()
+{
+	lan_conflict_setup
+	cat > ${WORK}/bin/arpprobe <<'EOF'
+#!/bin/sh
+echo "$*" >> ${STUB}/arpprobe.log
+[ -z "${FAKE_PROBE_EXIT}" ] || exit ${FAKE_PROBE_EXIT}
+for T in ${FAKE_TAKEN}; do
+	[ "${T%%=*}" = "${2}" ] && { echo "${T#*=}"; exit 0; }
+done
+exit 1
+EOF
+	chmod +x ${WORK}/bin/arpprobe
+	export OPNSENSE_ARPPROBE=${WORK}/bin/arpprobe
+}
+
+atf_test_case lan_taken
+lan_taken_head()
+{
+	atf_set descr "opnsense_lan_taken: the MAC of another device answering for the address; false when free or when LAN cannot be probed"
+}
+lan_taken_body()
+{
+	lan_taken_setup
+	export FAKE_TAKEN="10.23.5.1=a0:b1:c2:d3:e4:f5"
+	in_subr "opnsense_lan_taken 10.23.5.1 hn0"
+	atf_check_equal 0 $?
+	atf_check -o inline:'a0:b1:c2:d3:e4:f5\n' cat subr.out
+	atf_check -o inline:'hn0 10.23.5.1\n' cat ${STUB}/arpprobe.log
+	in_subr "opnsense_lan_taken 10.23.5.2 hn0"
+	atf_check_equal 1 $?
+	atf_check -o empty cat subr.out
+	# a probe error is no answer
+	export FAKE_PROBE_EXIT=2
+	in_subr "opnsense_lan_taken 10.23.5.1 hn0"
+	atf_check_equal 1 $?
+	unset FAKE_PROBE_EXIT
+	# no LAN device or no probe program: not probed at all
+	rm ${STUB}/arpprobe.log
+	in_subr "opnsense_lan_taken 10.23.5.1 ''"
+	atf_check_equal 1 $?
+	atf_check -s exit:1 test -e ${STUB}/arpprobe.log
+	export OPNSENSE_ARPPROBE=${WORK}/bin/no-such-probe
+	in_subr "opnsense_lan_taken 10.23.5.1 hn0"
+	atf_check_equal 1 $?
+	atf_check -o empty cat subr.out
+}
+
+atf_test_case lan_current_taken
+lan_current_taken_head()
+{
+	atf_set descr "the installed system's LAN address is used by another device on its LAN device: \"<address> <MAC>\""
+}
+lan_current_taken_body()
+{
+	lan_taken_setup
+	export FAKE_CURRENT="10.23.5.1|24|hn1|hn0"
+	export FAKE_TAKEN="10.23.5.1=a0:b1:c2:d3:e4:f5"
+	in_subr opnsense_lan_current_taken
+	atf_check_equal 0 $?
+	atf_check -o inline:'10.23.5.1 a0:b1:c2:d3:e4:f5\n' cat subr.out
+	atf_check -o inline:'hn0 10.23.5.1\n' cat ${STUB}/arpprobe.log
+	# free, no fixed address, no LAN device, no configuration
+	export FAKE_TAKEN=""
+	in_subr opnsense_lan_current_taken
+	atf_check_equal 1 $?
+	export FAKE_TAKEN="10.23.5.1=a0:b1:c2:d3:e4:f5"
+	for C in "dhcp||hn1|hn0" "10.23.5.1|24|hn1" ""; do
+		export FAKE_CURRENT="${C}"
+		in_subr opnsense_lan_current_taken
+		atf_check_equal 1 $?
+		atf_check -o empty cat subr.out
+	done
+	# the WAN check still reads the WAN device with a LAN device after it
+	export FAKE_CURRENT="10.23.5.1|24|hn1|hn0"
+	export FAKE_WAN="10.23.5.20 0xffffff00"
+	in_subr opnsense_lan_conflict
+	atf_check_equal 0 $?
+	atf_check -o inline:'10.23.5.0/24 10.23.5.20\n' cat subr.out
+}
+
 atf_init_test_cases()
 {
 	atf_add_test_case ip_helpers
 	atf_add_test_case overlap
 	atf_add_test_case lan_conflict_default_in_use
 	atf_add_test_case lan_conflict_none
+	atf_add_test_case lan_taken
+	atf_add_test_case lan_current_taken
 	atf_add_test_case rootpass_default_new
 	atf_add_test_case rootpass_default_installer_user
 	atf_add_test_case rootpass_default_imported

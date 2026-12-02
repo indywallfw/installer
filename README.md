@@ -27,7 +27,17 @@ After the system is copied, the Final Configuration menu offers:
   live system's WAN got an address inside the LAN network (the default
   network is already in use upstream), the step opens by itself after the
   root password, the menu marks it "Change required" and Complete Install
-  asks to change it.
+  asks to change it. The same happens when another device on LAN already
+  has the LAN address (for example a router at 10.23.5.1), and every new
+  address is checked before it is saved: if another device answers for
+  it, the installer names its MAC address and asks for a different one
+  ("Use it anyway" keeps it, for a firewall that replaces that device).
+  The check is an ARP probe from the live system on the LAN port
+  (`opnsense-arpprobe.py`, RFC 5227). Unlike a ping it works while the
+  live system holds the default address itself, without a route into a
+  new network, and for devices that ignore pings. When LAN cannot be
+  probed (no link, no LAN port in the configuration) the address counts as
+  free.
 - **GeoIP Database**: enter a MaxMind GeoLite2 account ID and license key
   for country blocking (`opnsense-geoip.sh`). The Indywall plugin then
   downloads the database at first boot and keeps it current daily.

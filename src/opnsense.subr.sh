@@ -167,13 +167,42 @@ opnsense_mask()
 	echo $(( (0xffffffff << (32 - ${1})) & 0xffffffff ))
 }
 
-# opnsense_lan_current: "<address>|<prefix>|<WAN device>" of the installed
-# system's LAN and WAN
+# opnsense_lan_current: "<address>|<prefix>|<WAN device>|<LAN device>" of
+# the installed system's LAN and WAN
 opnsense_lan_current()
 {
 	echo '<?php $c = @simplexml_load_file("/conf/config.xml");
-	    if ($c !== false) { echo $c->interfaces->lan->ipaddr, "|", $c->interfaces->lan->subnet, "|", $c->interfaces->wan->if; }' | \
+	    if ($c !== false) { echo $c->interfaces->lan->ipaddr, "|", $c->interfaces->lan->subnet, "|", $c->interfaces->wan->if, "|", $c->interfaces->lan->if; }' | \
 	    chroot ${BSDINSTALL_CHROOT} /usr/local/bin/php 2> /dev/null
+}
+
+# the ARP probe (opnsense-arpprobe.py), replaced by the tests
+OPNSENSE_ARPPROBE=${OPNSENSE_ARPPROBE:-/usr/libexec/bsdinstall/opnsense-arpprobe}
+
+# opnsense_lan_taken <address> <LAN device>: another device on the network
+# of <LAN device> answers for <address> (an ARP probe from the live system,
+# which may hold the address itself): prints that device's MAC address.
+# False when nobody answered, and when LAN could not be probed (no device
+# name, no probe program, probe error): the installer must not stop there.
+opnsense_lan_taken()
+{
+	[ -n "${1}" -a -n "${2}" -a -x "${OPNSENSE_ARPPROBE}" ] || return 1
+	_LT_MAC=$(${OPNSENSE_ARPPROBE} "${2}" "${1}" 2> /dev/null) || return 1
+	[ -n "${_LT_MAC}" ] || return 1
+	echo "${_LT_MAC}"
+}
+
+# opnsense_lan_current_taken: the installed system's LAN address (the
+# default 10.23.5.1 or one set before) is already used by another device on
+# LAN: prints "<address> <MAC address>"; false otherwise
+opnsense_lan_current_taken()
+{
+	IFS='|' read _LT_IP _LT_PREFIX _LT_WANIF _LT_LANIF <<EOF
+$(opnsense_lan_current)
+EOF
+	opnsense_ip2int "${_LT_IP}" > /dev/null || return 1
+	_LT_BY=$(opnsense_lan_taken "${_LT_IP}" "${_LT_LANIF}") || return 1
+	echo "${_LT_IP} ${_LT_BY}"
 }
 
 # opnsense_wan_network <device>: "<address> <0xnetmask>" the live system has
@@ -201,7 +230,7 @@ opnsense_overlap()
 # address
 opnsense_lan_conflict()
 {
-	IFS='|' read _LC_IP _LC_PREFIX _LC_WANIF <<EOF
+	IFS='|' read _LC_IP _LC_PREFIX _LC_WANIF _LC_LANIF <<EOF
 $(opnsense_lan_current)
 EOF
 	_LC_INT=$(opnsense_ip2int "${_LC_IP}") || return 1
