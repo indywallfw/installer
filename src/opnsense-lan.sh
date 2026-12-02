@@ -75,6 +75,12 @@ check()
 	_WAN=$(opnsense_wan_network "${WANIF}")
 	if [ -n "${_WAN}" ] && opnsense_overlap ${_ADDR} ${_PREFIX} ${_WAN}; then
 		echo "$(opnsense_int2ip ${_NET})/${_PREFIX} overlaps the WAN network (WAN has ${_WAN% *}): choose another network."
+		return
+	fi
+	# last, as it asks the network (a few seconds): another device already
+	# has the address
+	if _MAC=$(opnsense_ip_in_use "${_ADDR}" "${LANIF}"); then
+		echo "${_ADDR} is already used by another device on the LAN (${_MAC}): choose another address."
 	fi
 }
 
@@ -99,6 +105,8 @@ $(opnsense_lan_current)
 EOF
 
 if ! opnsense_ip2int "${LANIP}" > /dev/null; then
+	# an imported configuration without a fixed LAN address: nothing to give
+	[ -n "${AUTO}" ] && exit 0
 	bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
 	    --msgbox "LAN has no fixed IPv4 address in this configuration${LANIP:+ (${LANIP})}.\nIt can be set after installation on the console (option 2)." 7 66
 	exit 0
@@ -106,9 +114,13 @@ fi
 
 VALUE="${LANIP}/${LANPREFIX}"
 QUESTION="LAN address of this firewall and prefix length\n(e.g. 192.168.10.1/24). Use another network if\n10.23.5.0/24 is already in use where it is installed:"
-# the current network is already in use on the WAN side: say so first
+bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
+    --infobox "Checking ${VALUE}..." 3 50
+# the address clashes where the firewall is being installed: say so first
+CLASH=
 CONFLICT=$(opnsense_lan_conflict)
 if [ -n "${CONFLICT}" ]; then
+	CLASH=yes
 	QUESTION="${CONFLICT% *} is already in use on the WAN side\n(WAN has ${CONFLICT#* }). Choose another LAN network for\nthis firewall, with its prefix length (e.g. 192.168.10.1/24):"
 else
 	# or another device on LAN has the current address
@@ -138,7 +150,39 @@ while :; do
 	break
 done
 
-rm -f ${ANSWER}
+# KEEP: the address goes into the installed system but is not taken on the
+# live LAN (it clashes here; the firewall will run on another network)
+KEEP=
+if [ -z "${AUTO}" -o -n "${CLASH}" ]; then
+	ANSWER=$(mktemp /tmp/lan.XXXXXX)
+	while :; do
+		if ! bsddialog --backtitle "Indywall Installer" --title "${TITLE}" --clear \
+		    --inputbox "${QUESTION}" 11 62 "${VALUE}" 2> ${ANSWER}; then
+			# the installed system must not keep the install media's
+			# link-local address: give it this one anyway, or ask again
+			if ! opnsense_lan_pending; then
+				rm -f ${ANSWER}
+				exit 0
+			fi
+			if bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
+			    --yes-label "Use it" --no-label "Back" --yesno \
+			    "The firewall needs a LAN address. Use ${LANIP}/${LANPREFIX} anyway?\nOnly if the firewall will run on another network: here it\nclashes with what is already there." 8 66; then
+				VALUE="${LANIP}/${LANPREFIX}"
+				KEEP=yes
+				break
+			fi
+			continue
+		fi
+		VALUE=$(cat ${ANSWER})
+		bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
+		    --infobox "Checking ${VALUE}..." 3 50
+		REASON=$(check "${VALUE}")
+		[ -z "${REASON}" ] && break
+		bsddialog --backtitle "Indywall Installer" --title "${TITLE}" --ok-label "Back" \
+		    --msgbox "${REASON}" 7 66
+	done
+	rm -f ${ANSWER}
+fi
 
 ADDRESS=${VALUE%/*}
 PREFIX=${VALUE#*/}
@@ -191,5 +235,18 @@ echo "Web console after installation: https://{$argv[1]}/";
 EOF
 )
 
-bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
-    --msgbox "${RESULT}" 9 66
+# the handover: the live system takes the address on the LAN now, unless
+# it clashes here
+if [ -z "${KEEP}" ]; then
+	opnsense_lan_claim "${ADDRESS}" "${PREFIX}" "${LANIF}"
+fi
+
+if [ -n "${AUTO}" -a -z "${CLASH}" ]; then
+	# checked and free: shown, nothing to answer
+	bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
+	    --infobox "${RESULT}" 6 66
+	sleep ${OPNSENSE_LAN_PAUSE:-3}
+else
+	bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
+	    --msgbox "${RESULT}" 9 66
+fi

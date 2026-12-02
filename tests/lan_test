@@ -26,9 +26,10 @@
 # SUCH DAMAGE.
 
 # src/opnsense-lan.sh with stub dialogs, a fake php in the installed system
-# (without arguments it prints the current "address|prefix|WAN device", with
-# "-- <address> <prefix> <pool start> <pool end>" it records the save) and a
-# fake ifconfig for the live system's WAN address.
+# (without arguments it prints the current "address|prefix|WAN device|LAN
+# device", with "-- <address> <prefix> <pool start> <pool end>" it records
+# the save) and the live system's network from net_stubs (LAN hn0 with
+# 10.23.5.1, WAN hn1 with FAKE_WAN, devices answering ARP with arp_answers).
 
 lan_setup()
 {
@@ -194,7 +195,7 @@ wan_overlap_body()
 	[ -n "$(try 192.168.0.1/16)" ] && atf_fail "LAN containing WAN accepted"
 	atf_check_equal "-- 192.168.11.1 24 192.168.11.100 192.168.11.199" "$(try 192.168.11.1/24)"
 	# the WAN device comes from the installed system's configuration
-	atf_check -o match:'^hn1 inet$' tail -n 1 ${STUB}/ifconfig.log
+	atf_check -o match:'^hn1 inet$' grep -x 'hn1 inet' ${STUB}/ifconfig.log
 	# a WAN network inside the LAN prefix
 	export FAKE_WAN="10.1.2.3 0xffffff00"
 	[ -n "$(try 10.0.0.1/8)" ] && atf_fail "LAN containing a WAN /24 accepted"
@@ -221,6 +222,208 @@ default_in_use_body()
 	dialogs --msgbox | sed -n 1p > refused
 	atf_check -o match:'10\.23\.5\.0/24 overlaps the WAN network \(WAN has 10\.23\.5\.20\)' cat refused
 	atf_check -o inline:'-- 192.168.10.1 24 192.168.10.100 192.168.10.199\n' cat ${STUB}/php.saved
+}
+
+atf_test_case custom_in_use
+custom_in_use_head()
+{
+	atf_set descr "an address another device on the LAN answers for is refused with its MAC address; a free one is saved"
+}
+custom_in_use_body()
+{
+	lan_setup
+	arp_answers 192.168.10.1 00:15:5d:38:01:18
+	answer "0|192.168.10.1/24" "0|192.168.10.2/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	dialogs --msgbox | sed -n 1p > refused
+	atf_check -o match:'192\.168\.10\.1 is already used by another device on the LAN \(00:15:5d:38:01:18\)' cat refused
+	atf_check -o inline:'-- 192.168.10.2 24 192.168.10.100 192.168.10.199\n' cat ${STUB}/php.saved
+	# asked on the LAN device, outside the live system's own network: a host
+	# route there and back, and the ARP entries removed
+	atf_check -o inline:'-n add -host 192.168.10.1 -interface hn0\n-n delete -host 192.168.10.1\n-n add -host 192.168.10.2 -interface hn0\n-n delete -host 192.168.10.2\n' \
+	    cat ${STUB}/route.log
+	atf_check -o match:'^-d 192\.168\.10\.1$' -o match:'^-d 192\.168\.10\.2$' cat ${STUB}/arp.log
+	# the user saw that it is checked
+	atf_check -o match:'\|--infobox\|Checking 192\.168\.10\.1/24\.\.\.\|' cat ${STUB}/bsddialog.log
+}
+
+atf_test_case default_in_use_on_lan
+default_in_use_on_lan_head()
+{
+	atf_set descr "another device on the LAN has the default 10.23.5.1 (the kernel reported it): the question says so, keeping it is refused"
+}
+default_in_use_on_lan_body()
+{
+	lan_setup
+	echo "arp: 00:15:5d:38:01:18 is using my IP address 10.23.5.1 on hn0!" > ${STUB}/dmesg
+	answer "0|10.23.5.1/24" "0|10.23.6.1/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	dialogs --inputbox | sed -n 1p > first
+	atf_check -o match:'10\.23\.5\.1 is already used by another device on the LAN' -o match:'00:15:5d:38:01:18' cat first
+	dialogs --msgbox | sed -n 1p > refused
+	atf_check -o match:'10\.23\.5\.1 is already used by another device on the LAN \(00:15:5d:38:01:18\)' cat refused
+	atf_check -o inline:'-- 10.23.6.1 24 10.23.6.100 10.23.6.199\n' cat ${STUB}/php.saved
+	# the live system's own address is not asked for with ARP
+	atf_check -s exit:1 grep -q 'host 10.23.5.1' ${STUB}/route.log
+}
+
+atf_test_case default_free
+default_free_head()
+{
+	atf_set descr "nobody else has the default address: it can be kept"
+}
+default_free_body()
+{
+	lan_setup
+	# a report about another address or device does not count
+	printf '%s\n' "arp: 00:15:5d:38:01:18 is using my IP address 10.23.5.10 on hn0!" \
+	    "arp: 00:15:5d:38:01:19 is using my IP address 10.23.5.1 on hn1!" > ${STUB}/dmesg
+	answer "0|10.23.5.1/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -o inline:'-- 10.23.5.1 24 10.23.5.100 10.23.5.199\n' cat ${STUB}/php.saved
+	dialogs --inputbox | sed -n 1p > first
+	atf_check -s exit:1 grep -q 'already used' first
+}
+
+# live_media: the install media as core's early hook leaves it: the live
+# LAN and the installed system's copy of the configuration on a link-local
+# address, the original address saved for the installer
+live_media()
+{
+	export FAKE_LAN="169.254.7.42 0xffff0000"
+	export FAKE_CURRENT="169.254.7.42|16|hn1|hn0"
+	echo "${1:-10.23.5.1|24}" > ${OPNSENSE_LIVE_LAN}
+}
+
+atf_test_case auto_default_free
+auto_default_free_head()
+{
+	atf_set descr "--auto on the install media: 10.23.5.1 is checked with ARP, free, given to the installed system and taken on the live LAN without a question"
+}
+auto_default_free_body()
+{
+	lan_setup
+	live_media
+	run_script opnsense-lan --auto
+	atf_check_equal 0 $?
+	atf_check -o inline:'-- 10.23.5.1 24 10.23.5.100 10.23.5.199\n' cat ${STUB}/php.saved
+	# asked on the LAN with ARP: the live system does not hold it
+	atf_check -o match:'^-n add -host 10\.23\.5\.1 -interface hn0$' cat ${STUB}/route.log
+	# no question, the result shown without a key to press
+	atf_check -s exit:1 grep -q -- '--inputbox' ${STUB}/bsddialog.log
+	atf_check -s exit:1 grep -q -- '--msgbox' ${STUB}/bsddialog.log
+	atf_check -o match:'\|--infobox\|LAN address: 10\.23\.5\.1/24' cat ${STUB}/bsddialog.log
+	# the handover: the live LAN has it now
+	atf_check -o match:'^hn0 inet 10\.23\.5\.1/24 alias$' cat ${STUB}/ifconfig.log
+	atf_check -o inline:'10.23.5.1\n' cat ${OPNSENSE_LAN_CLAIMED}
+}
+
+atf_test_case auto_default_taken
+auto_default_taken_head()
+{
+	atf_set descr "--auto: another VM already has 10.23.5.1 (answers ARP): asked for another address, which is given and taken"
+}
+auto_default_taken_body()
+{
+	lan_setup
+	live_media
+	arp_answers 10.23.5.1 00:15:5d:38:01:30
+	answer "0|10.23.6.1/24"
+	run_script opnsense-lan --auto
+	atf_check_equal 0 $?
+	dialogs --inputbox | sed -n 1p > first
+	atf_check -o match:'10\.23\.5\.1 is already used by another device on the LAN' -o match:'00:15:5d:38:01:30' cat first
+	atf_check -o match:'\|10\.23\.5\.1/24$' cat first
+	atf_check -o inline:'-- 10.23.6.1 24 10.23.6.100 10.23.6.199\n' cat ${STUB}/php.saved
+	atf_check -o match:'^hn0 inet 10\.23\.6\.1/24 alias$' cat ${STUB}/ifconfig.log
+	atf_check -s exit:1 grep -q 'inet 10.23.5.1/24 alias' ${STUB}/ifconfig.log
+	atf_check -o inline:'10.23.6.1\n' cat ${OPNSENSE_LAN_CLAIMED}
+}
+
+atf_test_case auto_taken_use_anyway
+auto_taken_use_anyway_head()
+{
+	atf_set descr "--auto, address taken, question cancelled: the installed system still gets an address (on request the one wanted), never the link-local one, and the live LAN does not take it"
+}
+auto_taken_use_anyway_body()
+{
+	lan_setup
+	live_media
+	arp_answers 10.23.5.1 00:15:5d:38:01:30
+	# Cancel, Back, a bad value, Cancel, Use it
+	answer "1|" "1|" "0|nonsense" "1|" "0|"
+	run_script opnsense-lan --auto
+	atf_check_equal 0 $?
+	atf_check_equal 2 $(dialogs --yesno | wc -l)
+	dialogs --yesno > asked
+	atf_check -o match:'Use 10\.23\.5\.1/24 anyway' cat asked
+	# the address wanted, not the bad value typed
+	atf_check -o inline:'-- 10.23.5.1 24 10.23.5.100 10.23.5.199\n' cat ${STUB}/php.saved
+	atf_check -s exit:1 grep -q 'alias' ${STUB}/ifconfig.log
+	atf_check -s exit:1 test -e ${OPNSENSE_LAN_CLAIMED}
+}
+
+atf_test_case auto_imported_address
+auto_imported_address_head()
+{
+	atf_set descr "--auto: the address the media moved off (an imported configuration's) is the one checked and given; without a saved one the factory default"
+}
+auto_imported_address_body()
+{
+	lan_setup
+	live_media "192.168.50.1|24"
+	run_script opnsense-lan --auto
+	atf_check -o inline:'-- 192.168.50.1 24 192.168.50.100 192.168.50.199\n' cat ${STUB}/php.saved
+	rm -f ${STUB}/php.saved ${OPNSENSE_LIVE_LAN} ${OPNSENSE_LAN_CLAIMED}
+	run_script opnsense-lan --auto
+	atf_check -o inline:'-- 10.23.5.1 24 10.23.5.100 10.23.5.199\n' cat ${STUB}/php.saved
+}
+
+atf_test_case auto_no_fixed_lan
+auto_no_fixed_lan_head()
+{
+	atf_set descr "--auto with an imported configuration whose LAN has no fixed address: nothing to give, nothing asked"
+}
+auto_no_fixed_lan_body()
+{
+	lan_setup
+	export FAKE_CURRENT="dhcp||hn1|hn0"
+	run_script opnsense-lan --auto
+	atf_check_equal 0 $?
+	atf_check -s exit:1 test -e ${STUB}/php.saved
+	atf_check -o empty cat ${STUB}/bsddialog.log
+}
+
+atf_test_case manual_moves_claim
+manual_moves_claim_head()
+{
+	atf_set descr "the menu item after an automatic handover: another address is checked, given and taken, the one taken before is given up"
+}
+manual_moves_claim_body()
+{
+	lan_setup
+	live_media
+	run_script opnsense-lan --auto
+	export FAKE_CURRENT="10.23.5.1|24|hn1|hn0"
+	answer "0|192.168.20.1/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -o inline:'-- 10.23.5.1 24 10.23.5.100 10.23.5.199\n-- 192.168.20.1 24 192.168.20.100 192.168.20.199\n' cat ${STUB}/php.saved
+	atf_check -o inline:'hn0 inet 10.23.5.1/24 alias\nhn0 inet 10.23.5.1 -alias\nhn0 inet 192.168.20.1/24 alias\n' \
+	    grep -E 'alias$' ${STUB}/ifconfig.log
+	atf_check -o inline:'192.168.20.1\n' cat ${OPNSENSE_LAN_CLAIMED}
+	# a cancelled menu item leaves the address given
+	: > ${STUB}/answers
+	rm -f ${STUB}/answers.n
+	export FAKE_CURRENT="192.168.20.1|24|hn1|hn0"
+	answer "1|"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check_equal 2 $(wc -l < ${STUB}/php.saved)
+	atf_check -s exit:1 grep -q -- '--yesno' ${STUB}/bsddialog.log
 }
 
 atf_test_case no_wan_address
@@ -400,6 +603,7 @@ php_save_head()
 php_save_body()
 {
 	lan_setup
+	php_extensions php
 	# the real php with a configuration class that loads and saves a copy
 	# of the default configuration's relevant part
 	cat > config.xml <<'EOF'
@@ -460,6 +664,15 @@ atf_init_test_cases()
 	atf_add_test_case invalid
 	atf_add_test_case wan_overlap
 	atf_add_test_case default_in_use
+	atf_add_test_case custom_in_use
+	atf_add_test_case default_in_use_on_lan
+	atf_add_test_case default_free
+	atf_add_test_case auto_default_free
+	atf_add_test_case auto_default_taken
+	atf_add_test_case auto_taken_use_anyway
+	atf_add_test_case auto_imported_address
+	atf_add_test_case auto_no_fixed_lan
+	atf_add_test_case manual_moves_claim
 	atf_add_test_case no_wan_address
 	atf_add_test_case no_static_lan
 	atf_add_test_case retry_then_save

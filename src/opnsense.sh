@@ -417,10 +417,17 @@ rootpass_default() {
 	(. /usr/libexec/bsdinstall/opnsense.subr || exit 0; opnsense_rootpass_default)
 }
 
-# the installed system's LAN network is already in use on the WAN side
-# (e.g. the default 10.23.5.0/24 upstream): prints "<network> <WAN address>"
-lan_conflict() {
-	(. /usr/libexec/bsdinstall/opnsense.subr || exit 1; opnsense_lan_conflict)
+# the "LAN Address" line of the menu: the address the installed system gets,
+# or what is wrong with it where it is being installed (its network is in
+# use on the WAN side, or another device on the LAN has it)
+lan_label() {
+	(. /usr/libexec/bsdinstall/opnsense.subr || exit 1; opnsense_lan_label)
+}
+
+# the installed system still has the install media's link-local LAN
+# address: the installer has not given it its own yet
+lan_pending() {
+	(. /usr/libexec/bsdinstall/opnsense.subr || exit 1; opnsense_lan_pending)
 }
 
 # another device on LAN already has the installed system's LAN address

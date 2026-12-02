@@ -251,6 +251,7 @@ rootpass_setup()
 {
 	subr_setup
 	PHP=$(command -v php) || atf_skip "php is needed (pkg install php85)"
+	php_extensions ${PHP}
 	HASH_DEFAULT=$(${PHP} -r 'echo password_hash("indywall", PASSWORD_BCRYPT);')
 	HASH_OWN=$(${PHP} -r 'echo password_hash("An0ther-pass", PASSWORD_BCRYPT);')
 	mkdir -p ${BSDINSTALL_CHROOT}/conf
@@ -540,6 +541,15 @@ lan_current_taken_body()
 
 atf_init_test_cases()
 {
+	atf_add_test_case link_local_and_pending
+	atf_add_test_case lan_wanted
+	atf_add_test_case lan_claim
+	atf_add_test_case lan_label
+	atf_add_test_case ip_in_use_answered
+	atf_add_test_case ip_in_use_free
+	atf_add_test_case ip_in_use_own_address
+	atf_add_test_case ip_in_use_unknown
+	atf_add_test_case lan_in_use_and_problem
 	atf_add_test_case ip_helpers
 	atf_add_test_case overlap
 	atf_add_test_case lan_conflict_default_in_use
