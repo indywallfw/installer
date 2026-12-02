@@ -1,0 +1,321 @@
+#!/usr/libexec/atf-sh
+
+# Copyright (c) 2026 Indywall
+#
+# Redistribution and use in source and binary forms, with or without
+# modification, are permitted provided that the following conditions
+# are met:
+#
+# 1. Redistributions of source code must retain the above copyright
+#    notice, this list of conditions and the following disclaimer.
+#
+# 2. Redistributions in binary form must reproduce the above copyright
+#    notice, this list of conditions and the following disclaimer in the
+#    documentation and/or other materials provided with the distribution.
+#
+# THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+# ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+# ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+# FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+# DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+# OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+# LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+# OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+# SUCH DAMAGE.
+
+# src/opnsense-lan.sh with stub dialogs, a fake php in the installed system
+# (without arguments it prints the current "address|prefix|WAN device", with
+# "-- <address> <prefix> <pool start> <pool end>" it records the save) and a
+# fake ifconfig for the live system's WAN address.
+
+lan_setup()
+{
+	. "$(atf_get_srcdir)/stubs.subr"
+	stub_setup
+	fake_program /usr/local/bin/php '
+if [ $# -eq 0 ]; then
+	cat > /dev/null
+	echo "${FAKE_CURRENT-10.23.5.1|24|hn1}"
+	exit 0
+fi
+cat > ${STUB}/php.stdin
+echo "$*" >> ${STUB}/php.saved
+echo "LAN address: ${2}/${3}"'
+	# ifconfig <device> inet: the WAN address the live system has (FAKE_WAN
+	# "<address> <0xnetmask>"), nothing while WAN has none
+	cat > ${WORK}/bin/ifconfig <<'EOF'
+#!/bin/sh
+echo "$*" >> ${STUB}/ifconfig.log
+[ -n "${FAKE_WAN}" ] || exit 0
+echo "${1}: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500"
+echo "	inet ${FAKE_WAN% *} netmask ${FAKE_WAN#* } broadcast 192.0.2.255"
+EOF
+	chmod +x ${WORK}/bin/ifconfig
+}
+
+saved()
+{
+	cat ${STUB}/php.saved 2> /dev/null
+}
+
+# try <address/prefix>: what was saved for that answer (empty when refused)
+try()
+{
+	rm -f ${STUB}/answers.n ${STUB}/php.saved
+	: > ${STUB}/answers
+	: > ${STUB}/bsddialog.log
+	answer "0|${1}"
+	run_script opnsense-lan
+	saved
+}
+
+atf_test_case save
+save_head()
+{
+	atf_set descr "a new LAN address is saved through the configuration class with the DHCP pool moved"
+}
+save_body()
+{
+	lan_setup
+	answer "0|192.168.10.1/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -o inline:'-- 192.168.10.1 24 192.168.10.100 192.168.10.199\n' cat ${STUB}/php.saved
+	atf_check -o match:"Config::getInstance" -o match:"save\(\['description' => 'Installer: LAN address set'\]\)" \
+	    cat ${STUB}/php.stdin
+	dialogs --msgbox > msg
+	atf_check -o match:'LAN address: 192\.168\.10\.1/24' cat msg
+	# the values only reach php as arguments, never as PHP code
+	atf_check -s exit:1 grep -F 192.168.10 ${STUB}/php.stdin
+}
+
+atf_test_case pools
+pools_head()
+{
+	atf_set descr "the pool is .100-.199 of the address's /24, or .10-.99 when the firewall is in that range"
+}
+pools_body()
+{
+	lan_setup
+	atf_check_equal "-- 172.16.4.1 16 172.16.4.100 172.16.4.199" "$(try 172.16.4.1/16)"
+	atf_check_equal "-- 10.0.0.150 8 10.0.0.10 10.0.0.99" "$(try 10.0.0.150/8)"
+	atf_check_equal "-- 192.168.50.254 24 192.168.50.100 192.168.50.199" "$(try 192.168.50.254/24)"
+	atf_check_equal "-- 192.168.50.100 24 192.168.50.10 192.168.50.99" "$(try 192.168.50.100/24)"
+	atf_check_equal "-- 192.168.50.199 24 192.168.50.10 192.168.50.99" "$(try 192.168.50.199/24)"
+}
+
+atf_test_case prefill
+prefill_head()
+{
+	atf_set descr "the question starts with the LAN address of the installed system"
+}
+prefill_body()
+{
+	lan_setup
+	run_script opnsense-lan
+	dialogs --inputbox > box
+	atf_check -o match:'\|11\|58\|10\.23\.5\.1/24$' cat box
+	: > ${STUB}/bsddialog.log
+	rm -f ${STUB}/answers.n
+	export FAKE_CURRENT="172.20.0.254|16|vtnet1"
+	run_script opnsense-lan
+	dialogs --inputbox > box
+	atf_check -o match:'\|172\.20\.0\.254/16$' cat box
+}
+
+atf_test_case invalid
+invalid_head()
+{
+	atf_set descr "a bad address or prefix is refused with a reason and asked again with the bad value"
+}
+invalid_body()
+{
+	lan_setup
+	while read VALUE REASON; do
+		[ -n "$(try "${VALUE}" < /dev/null)" ] && atf_fail "${VALUE} accepted"
+		dialogs --msgbox > msg
+		grep -q -- "${REASON}" msg || atf_fail "${VALUE}: no message '${REASON}' in $(cat msg)"
+		dialogs --inputbox | sed -n 2p > second
+		atf_check -o match:"\|11\|58\|" cat second
+		grep -qF "|${VALUE}" second || atf_fail "${VALUE}: not asked again with the value typed"
+	done <<'EOF'
+192.168.10.1 with its prefix length
+192.168.10.256/24 is not an IPv4 address
+192.168.010.1/24 is not an IPv4 address
+192.168.10/24 is not an IPv4 address
+abc/24 is not an IPv4 address
+1.2.3.4;reboot/24 is not an IPv4 address
+/24 is not an IPv4 address
+192.168.10.1/7 prefix length must be 8 to 24
+192.168.10.1/25 prefix length must be 8 to 24
+192.168.10.1/x prefix length must be 8 to 24
+192.168.10.1/ prefix length must be 8 to 24
+192.168.10.1/024 prefix length must be 8 to 24
+192.168.10.0/24 network or broadcast address
+192.168.10.255/24 network or broadcast address
+10.255.255.255/8 network or broadcast address
+127.0.0.1/8 cannot be used
+169.254.1.1/16 cannot be used
+224.0.0.1/24 cannot be used
+0.1.2.3/8 cannot be used
+EOF
+}
+
+atf_test_case wan_overlap
+wan_overlap_head()
+{
+	atf_set descr "a LAN network that overlaps the live system's WAN network is refused"
+}
+wan_overlap_body()
+{
+	lan_setup
+	export FAKE_WAN="192.168.10.50 0xffffff00"
+	[ -n "$(try 192.168.10.1/24)" ] && atf_fail "same /24 as WAN accepted"
+	dialogs --msgbox > msg
+	atf_check -o match:'192\.168\.10\.0/24 overlaps the WAN network \(WAN has 192\.168\.10\.50\)' cat msg
+	# a larger LAN containing the WAN network, too
+	[ -n "$(try 192.168.0.1/16)" ] && atf_fail "LAN containing WAN accepted"
+	atf_check_equal "-- 192.168.11.1 24 192.168.11.100 192.168.11.199" "$(try 192.168.11.1/24)"
+	# the WAN device comes from the installed system's configuration
+	atf_check -o match:'^hn1 inet$' tail -n 1 ${STUB}/ifconfig.log
+	# a WAN network inside the LAN prefix
+	export FAKE_WAN="10.1.2.3 0xffffff00"
+	[ -n "$(try 10.0.0.1/8)" ] && atf_fail "LAN containing a WAN /24 accepted"
+	atf_check_equal "-- 10.2.0.1 16 10.2.0.100 10.2.0.199" "$(try 10.2.0.1/16)"
+}
+
+atf_test_case no_wan_address
+no_wan_address_head()
+{
+	atf_set descr "without a WAN address in live mode any valid network is accepted"
+}
+no_wan_address_body()
+{
+	lan_setup
+	atf_check_equal "-- 192.168.29.1 24 192.168.29.100 192.168.29.199" "$(try 192.168.29.1/24)"
+}
+
+atf_test_case no_static_lan
+no_static_lan_head()
+{
+	atf_set descr "a configuration without a fixed IPv4 LAN address is left alone, with a hint"
+}
+no_static_lan_body()
+{
+	lan_setup
+	export FAKE_CURRENT="dhcp||hn1"
+	answer "0|192.168.10.1/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -s exit:1 test -e ${STUB}/php.saved
+	dialogs --msgbox > msg
+	atf_check -o match:'no fixed IPv4 address in this configuration \(dhcp\)' cat msg
+	atf_check -s exit:1 grep -q -- '--inputbox' ${STUB}/bsddialog.log
+}
+
+atf_test_case retry_then_save
+retry_then_save_head()
+{
+	atf_set descr "after refused values the corrected one is saved"
+}
+retry_then_save_body()
+{
+	lan_setup
+	answer "0|192.168.10.0/24" "0|10.0.0.1/30" "0|192.168.10.1/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -o inline:'-- 192.168.10.1 24 192.168.10.100 192.168.10.199\n' cat ${STUB}/php.saved
+	# two refusals and the result
+	atf_check_equal 3 $(dialogs --msgbox | wc -l)
+}
+
+atf_test_case cancel
+cancel_head()
+{
+	atf_set descr "Cancel leaves the configuration alone"
+}
+cancel_body()
+{
+	lan_setup
+	answer "1|"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -s exit:1 test -e ${STUB}/php.saved
+}
+
+atf_test_case php_save
+php_save_head()
+{
+	atf_set descr "the PHP part changes LAN and the IPv4 LAN pools of a default configuration, nothing else"
+	atf_set require.progs php
+}
+php_save_body()
+{
+	lan_setup
+	# the real php with a configuration class that loads and saves a copy
+	# of the default configuration's relevant part
+	cat > config.xml <<'EOF'
+<?xml version="1.0"?>
+<opnsense>
+  <interfaces>
+    <wan><if>hn1</if><ipaddr>dhcp</ipaddr></wan>
+    <lan><if>hn0</if><ipaddr>10.23.5.1</ipaddr><subnet>24</subnet><ipaddrv6>idassoc6</ipaddrv6></lan>
+  </interfaces>
+  <dnsmasq>
+    <enable>1</enable>
+    <dhcp_ranges><interface>lan</interface><start_addr>10.23.5.100</start_addr><end_addr>10.23.5.199</end_addr></dhcp_ranges>
+    <dhcp_ranges><interface>lan</interface><start_addr>::1000</start_addr><end_addr>::2000</end_addr><constructor>lan</constructor></dhcp_ranges>
+    <dhcp_ranges><interface>opt1</interface><start_addr>172.16.0.100</start_addr><end_addr>172.16.0.199</end_addr></dhcp_ranges>
+  </dnsmasq>
+</opnsense>
+EOF
+	mkdir -p ${BSDINSTALL_CHROOT}/usr/local/opnsense/mvc/script
+	cat > ${BSDINSTALL_CHROOT}/usr/local/opnsense/mvc/script/load_phalcon.php <<EOF
+<?php
+namespace OPNsense\Core;
+class Config {
+    private \$xml;
+    public static function getInstance() { static \$i; return \$i ??= new Config(); }
+    private function __construct() { \$this->xml = simplexml_load_file('$(pwd)/config.xml'); }
+    public function lock() {}
+    public function object() { return \$this->xml; }
+    public function save(\$options) { \$this->xml->asXML('$(pwd)/saved.xml'); file_put_contents('$(pwd)/options', \$options['description']); }
+}
+EOF
+	# chroot <root> /usr/local/bin/php: the real php, reading the fake root's files
+	cat > ${WORK}/bin/chroot <<EOF
+#!/bin/sh
+ROOT=\${1}
+shift 2
+cd \${ROOT} && sed "s|/usr/local/opnsense|\${ROOT}/usr/local/opnsense|; s|/conf/config.xml|$(pwd)/config.xml|" | php "\$@"
+EOF
+	chmod +x ${WORK}/bin/chroot
+	answer "0|192.168.10.1/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -o inline:'Installer: LAN address set' cat options
+	atf_check -o match:'<lan><if>hn0</if><ipaddr>192\.168\.10\.1</ipaddr><subnet>24</subnet><ipaddrv6>idassoc6</ipaddrv6></lan>' cat saved.xml
+	atf_check -o match:'<interface>lan</interface><start_addr>192\.168\.10\.100</start_addr><end_addr>192\.168\.10\.199</end_addr>' cat saved.xml
+	# IPv6 pool and other interfaces unchanged
+	atf_check -o match:'<start_addr>::1000</start_addr><end_addr>::2000</end_addr>' cat saved.xml
+	atf_check -o match:'<interface>opt1</interface><start_addr>172\.16\.0\.100</start_addr>' cat saved.xml
+	# the result message has several lines: the log continues after the call
+	atf_check -o match:'DHCP pool: 192\.168\.10\.100 to 192\.168\.10\.199' -o match:'https://192\.168\.10\.1/' \
+	    cat ${STUB}/bsddialog.log
+}
+
+atf_init_test_cases()
+{
+	atf_add_test_case save
+	atf_add_test_case pools
+	atf_add_test_case prefill
+	atf_add_test_case invalid
+	atf_add_test_case wan_overlap
+	atf_add_test_case no_wan_address
+	atf_add_test_case no_static_lan
+	atf_add_test_case retry_then_save
+	atf_add_test_case cancel
+	atf_add_test_case php_save
+}

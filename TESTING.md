@@ -23,6 +23,7 @@ tests do not need root and never touch disks.
 | Script | Tests |
 |--------|-------|
 | `src/opnsense-hostname.sh` | `tests/hostname_test` |
+| `src/opnsense-lan.sh` | `tests/lan_test` |
 | `src/opnsense-rootpass.sh` | `tests/rootpass_test` |
 | `src/opnsense-license.sh`, `src/opnsense-geoip.sh` | `tests/license_test` |
 | `src/opnsense.subr.sh` | `tests/subr_test` |

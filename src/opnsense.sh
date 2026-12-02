@@ -428,6 +428,7 @@ finalconfig() {
 	    "Setup of your ${PRODUCT_NAME} system is nearly complete." 0 0 0 \
 		"Root Password" "${ROOTPASS}" \
 		"Host Name" "Name of this system (default Indywall)" \
+		"LAN Address" "LAN IP of this firewall (default 10.23.5.1/24)" \
 		"GeoIP Database" "MaxMind key for country blocking" \
 		"License Key" "Indywall license key (activated online)" \
 		"Complete Install" "Confirm and exit" 2>&1 1>&5)
@@ -440,6 +441,10 @@ finalconfig() {
 		;;
 	"Host Name")
 		bsdinstall opnsense-hostname
+		finalconfig
+		;;
+	"LAN Address")
+		bsdinstall opnsense-lan
 		finalconfig
 		;;
 	"GeoIP Database")
