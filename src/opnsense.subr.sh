@@ -141,3 +141,73 @@ opnsense_rootpass_default()
 		}
 	    }' | chroot ${BSDINSTALL_CHROOT} /usr/local/bin/php 2> /dev/null)" != "set" ]
 }
+
+OPNSENSE_OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+
+# opnsense_ip2int <a.b.c.d>: the IPv4 address as a number; false for
+# anything else (leading zeros too, which the shell would read as octal)
+opnsense_ip2int()
+{
+	echo "${1}" | grep -Eqx "${OPNSENSE_OCTET}(\\.${OPNSENSE_OCTET}){3}" || return 1
+	(
+		IFS=.
+		set -- ${1}
+		echo $(( (${1} << 24) | (${2} << 16) | (${3} << 8) | ${4} ))
+	)
+}
+
+opnsense_int2ip()
+{
+	echo "$(( (${1} >> 24) & 255 )).$(( (${1} >> 16) & 255 )).$(( (${1} >> 8) & 255 )).$(( ${1} & 255 ))"
+}
+
+# opnsense_mask <prefix length>: the netmask as a number
+opnsense_mask()
+{
+	echo $(( (0xffffffff << (32 - ${1})) & 0xffffffff ))
+}
+
+# opnsense_lan_current: "<address>|<prefix>|<WAN device>" of the installed
+# system's LAN and WAN
+opnsense_lan_current()
+{
+	echo '<?php $c = @simplexml_load_file("/conf/config.xml");
+	    if ($c !== false) { echo $c->interfaces->lan->ipaddr, "|", $c->interfaces->lan->subnet, "|", $c->interfaces->wan->if; }' | \
+	    chroot ${BSDINSTALL_CHROOT} /usr/local/bin/php 2> /dev/null
+}
+
+# opnsense_wan_network <device>: "<address> <0xnetmask>" the live system has
+# on WAN now, empty while WAN has no address
+opnsense_wan_network()
+{
+	[ -n "${1}" ] || return 0
+	ifconfig "${1}" inet 2> /dev/null | awk '$1 == "inet" { print $2, $4; exit }'
+}
+
+# opnsense_overlap <address> <prefix> <WAN address> <0xWAN netmask>: the
+# network of <address>/<prefix> and the WAN network share addresses
+opnsense_overlap()
+{
+	_OV_IP=$(opnsense_ip2int "${1}") || return 1
+	_OV_WAN=$(opnsense_ip2int "${3}") || return 1
+	_OV_COMMON=$(( $(opnsense_mask ${2}) & ${4} ))
+	[ $(( _OV_IP & _OV_COMMON )) -eq $(( _OV_WAN & _OV_COMMON )) ]
+}
+
+# opnsense_lan_conflict: the installed system's LAN network is already in
+# use on the network the live system reached on WAN (the default
+# 10.23.5.0/24 used upstream as well): prints "<LAN network>/<prefix>
+# <WAN address>"; false without a conflict, a fixed LAN address or a WAN
+# address
+opnsense_lan_conflict()
+{
+	IFS='|' read _LC_IP _LC_PREFIX _LC_WANIF <<EOF
+$(opnsense_lan_current)
+EOF
+	_LC_INT=$(opnsense_ip2int "${_LC_IP}") || return 1
+	echo "${_LC_PREFIX}" | grep -Eqx '[0-9]{1,2}' && [ ${_LC_PREFIX} -le 32 ] || return 1
+	_LC_WAN=$(opnsense_wan_network "${_LC_WANIF}")
+	[ -n "${_LC_WAN}" ] || return 1
+	opnsense_overlap ${_LC_IP} ${_LC_PREFIX} ${_LC_WAN} || return 1
+	echo "$(opnsense_int2ip $(( _LC_INT & $(opnsense_mask ${_LC_PREFIX}) )))/${_LC_PREFIX} ${_LC_WAN% *}"
+}

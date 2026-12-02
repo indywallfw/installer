@@ -28,41 +28,12 @@
 # 10.23.5.1/24 is already in use. The IPv4 DHCP pool of LAN moves into the
 # new network with it; IPv6 (tracking WAN) is not touched.
 
+. ${OPNSENSE_SUBR:-/usr/libexec/bsdinstall/opnsense.subr} || exit 1
+
 TITLE="LAN Address"
 PHP=/usr/local/bin/php
-OCTET='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 PREFIX_MIN=8
 PREFIX_MAX=24
-
-# ip2int <a.b.c.d>: the address as a number (no leading zeros, which the
-# shell would read as octal)
-ip2int()
-{
-	echo "${1}" | grep -Eqx "${OCTET}(\\.${OCTET}){3}" || return 1
-	_OLDIFS=${IFS}
-	IFS=.
-	set -- ${1}
-	IFS=${_OLDIFS}
-	echo $(( (${1} << 24) | (${2} << 16) | (${3} << 8) | ${4} ))
-}
-
-int2ip()
-{
-	echo "$(( (${1} >> 24) & 255 )).$(( (${1} >> 16) & 255 )).$(( (${1} >> 8) & 255 )).$(( ${1} & 255 ))"
-}
-
-mask()
-{
-	echo $(( (0xffffffff << (32 - ${1})) & 0xffffffff ))
-}
-
-# the WAN network as the live system has it now ("<address> <0xnetmask>"),
-# empty while WAN has no address yet
-wan_network()
-{
-	[ -n "${WANIF}" ] || return 0
-	ifconfig "${WANIF}" inet 2> /dev/null | awk '$1 == "inet" { print $2, $4; exit }'
-}
 
 # check <address/prefix>: empty output when acceptable, else the reason
 check()
@@ -77,7 +48,7 @@ check()
 	esac
 	_ADDR=${1%/*}
 	_PREFIX=${1#*/}
-	if ! _IP=$(ip2int "${_ADDR}"); then
+	if ! _IP=$(opnsense_ip2int "${_ADDR}"); then
 		echo "\"${_ADDR}\" is not an IPv4 address."
 		return
 	fi
@@ -92,46 +63,42 @@ check()
 		echo "${_ADDR} cannot be used on a network (loopback, link-local, multicast or reserved)."
 		return
 	fi
-	_MASK=$(mask ${_PREFIX})
+	_MASK=$(opnsense_mask ${_PREFIX})
 	_NET=$(( _IP & _MASK ))
 	_BCAST=$(( _NET | (~_MASK & 0xffffffff) ))
 	if [ ${_IP} -eq ${_NET} -o ${_IP} -eq ${_BCAST} ]; then
-		echo "${_ADDR} is the network or broadcast address of $(int2ip ${_NET})/${_PREFIX}."
+		echo "${_ADDR} is the network or broadcast address of $(opnsense_int2ip ${_NET})/${_PREFIX}."
 		return
 	fi
-	_WAN=$(wan_network)
-	if [ -n "${_WAN}" ]; then
-		_WANIP=$(ip2int "${_WAN% *}") || return 0
-		_WANMASK=$(( ${_WAN#* } ))
-		_COMMON=$(( _MASK & _WANMASK ))
-		if [ $(( _IP & _COMMON )) -eq $(( _WANIP & _COMMON )) ]; then
-			echo "$(int2ip ${_NET})/${_PREFIX} overlaps the WAN network (WAN has ${_WAN% *}): choose another network."
-		fi
+	_WAN=$(opnsense_wan_network "${WANIF}")
+	if [ -n "${_WAN}" ] && opnsense_overlap ${_ADDR} ${_PREFIX} ${_WAN}; then
+		echo "$(opnsense_int2ip ${_NET})/${_PREFIX} overlaps the WAN network (WAN has ${_WAN% *}): choose another network."
 	fi
 }
 
 # current LAN address, prefix and WAN device of the installed system
-# ("<address>|<prefix>|<device>")
-CURRENT=$(echo '<?php $c = @simplexml_load_file("/conf/config.xml");
-    if ($c !== false) { echo $c->interfaces->lan->ipaddr, "|", $c->interfaces->lan->subnet, "|", $c->interfaces->wan->if; }' | \
-    chroot ${BSDINSTALL_CHROOT} ${PHP} 2> /dev/null)
 IFS='|' read LANIP LANPREFIX WANIF <<EOF
-${CURRENT}
+$(opnsense_lan_current)
 EOF
 
-if ! ip2int "${LANIP}" > /dev/null; then
+if ! opnsense_ip2int "${LANIP}" > /dev/null; then
 	bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
 	    --msgbox "LAN has no fixed IPv4 address in this configuration${LANIP:+ (${LANIP})}.\nIt can be set after installation on the console (option 2)." 7 66
 	exit 0
 fi
 
 VALUE="${LANIP}/${LANPREFIX}"
+QUESTION="LAN address of this firewall and prefix length\n(e.g. 192.168.10.1/24). Use another network if\n10.23.5.0/24 is already in use where it is installed:"
+# the current network is already in use on the WAN side: say so first
+CONFLICT=$(opnsense_lan_conflict)
+if [ -n "${CONFLICT}" ]; then
+	QUESTION="${CONFLICT% *} is already in use on the WAN side\n(WAN has ${CONFLICT#* }). Choose another LAN network for\nthis firewall, with its prefix length (e.g. 192.168.10.1/24):"
+fi
 ANSWER=$(mktemp /tmp/lan.XXXXXX)
 
 while :; do
 	if ! bsddialog --backtitle "Indywall Installer" --title "${TITLE}" --clear \
-	    --inputbox "LAN address of this firewall and prefix length\n(e.g. 192.168.10.1/24). Use another network if\n10.23.5.0/24 is already in use where it is installed:" 11 58 \
-	    "${VALUE}" 2> ${ANSWER}; then
+	    --inputbox "${QUESTION}" 11 62 "${VALUE}" 2> ${ANSWER}; then
 		rm -f ${ANSWER}
 		exit 0
 	fi
@@ -146,18 +113,18 @@ rm -f ${ANSWER}
 
 ADDRESS=${VALUE%/*}
 PREFIX=${VALUE#*/}
-IP=$(ip2int ${ADDRESS})
+IP=$(opnsense_ip2int ${ADDRESS})
 # the DHCP pool in the address's /24 (inside the network, as the prefix is
 # 24 or shorter): .100-.199 as by default, .10-.99 when the firewall
 # itself is in that range
 BASE=$(( IP & 0xffffff00 ))
 HOST=$(( IP & 255 ))
 if [ ${HOST} -ge 100 -a ${HOST} -le 199 ]; then
-	POOLSTART=$(int2ip $(( BASE + 10 )))
-	POOLEND=$(int2ip $(( BASE + 99 )))
+	POOLSTART=$(opnsense_int2ip $(( BASE + 10 )))
+	POOLEND=$(opnsense_int2ip $(( BASE + 99 )))
 else
-	POOLSTART=$(int2ip $(( BASE + 100 )))
-	POOLEND=$(int2ip $(( BASE + 199 )))
+	POOLSTART=$(opnsense_int2ip $(( BASE + 100 )))
+	POOLEND=$(opnsense_int2ip $(( BASE + 199 )))
 fi
 
 # saved through the configuration class so a backup and the change

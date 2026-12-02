@@ -53,6 +53,8 @@ echo "${1}: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metri
 echo "	inet ${FAKE_WAN% *} netmask ${FAKE_WAN#* } broadcast 192.0.2.255"
 EOF
 	chmod +x ${WORK}/bin/ifconfig
+	# the shared helpers from the source tree, not the installed system
+	export OPNSENSE_SUBR=${SRC}/opnsense.subr.sh
 }
 
 saved()
@@ -116,7 +118,7 @@ prefill_body()
 	lan_setup
 	run_script opnsense-lan
 	dialogs --inputbox > box
-	atf_check -o match:'\|11\|58\|10\.23\.5\.1/24$' cat box
+	atf_check -o match:'\|11\|62\|10\.23\.5\.1/24$' cat box
 	: > ${STUB}/bsddialog.log
 	rm -f ${STUB}/answers.n
 	export FAKE_CURRENT="172.20.0.254|16|vtnet1"
@@ -138,7 +140,7 @@ invalid_body()
 		dialogs --msgbox > msg
 		grep -q -- "${REASON}" msg || atf_fail "${VALUE}: no message '${REASON}' in $(cat msg)"
 		dialogs --inputbox | sed -n 2p > second
-		atf_check -o match:"\|11\|58\|" cat second
+		atf_check -o match:"\|11\|62\|" cat second
 		grep -qF "|${VALUE}" second || atf_fail "${VALUE}: not asked again with the value typed"
 	done <<'EOF'
 192.168.10.1 with its prefix length
@@ -184,6 +186,28 @@ wan_overlap_body()
 	export FAKE_WAN="10.1.2.3 0xffffff00"
 	[ -n "$(try 10.0.0.1/8)" ] && atf_fail "LAN containing a WAN /24 accepted"
 	atf_check_equal "-- 10.2.0.1 16 10.2.0.100 10.2.0.199" "$(try 10.2.0.1/16)"
+}
+
+atf_test_case default_in_use
+default_in_use_head()
+{
+	atf_set descr "the default 10.23.5.0/24 already in use upstream (WAN got 10.23.5.20): the question says so, keeping it is refused, another network is saved"
+}
+default_in_use_body()
+{
+	lan_setup
+	export FAKE_WAN="10.23.5.20 0xffffff00"
+	answer "0|10.23.5.1/24" "0|192.168.10.1/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	# the first question already names the clash
+	dialogs --inputbox | sed -n 1p > first
+	atf_check -o match:'10\.23\.5\.0/24 is already in use on the WAN side' -o match:'WAN has 10\.23\.5\.20' cat first
+	atf_check -o match:'\|10\.23\.5\.1/24$' cat first
+	# keeping the default is refused with the reason
+	dialogs --msgbox | sed -n 1p > refused
+	atf_check -o match:'10\.23\.5\.0/24 overlaps the WAN network \(WAN has 10\.23\.5\.20\)' cat refused
+	atf_check -o inline:'-- 192.168.10.1 24 192.168.10.100 192.168.10.199\n' cat ${STUB}/php.saved
 }
 
 atf_test_case no_wan_address
@@ -313,6 +337,7 @@ atf_init_test_cases()
 	atf_add_test_case prefill
 	atf_add_test_case invalid
 	atf_add_test_case wan_overlap
+	atf_add_test_case default_in_use
 	atf_add_test_case no_wan_address
 	atf_add_test_case no_static_lan
 	atf_add_test_case retry_then_save

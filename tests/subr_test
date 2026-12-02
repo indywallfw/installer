@@ -357,8 +357,110 @@ rootpass_default_fail_closed_body()
 	atf_check_equal 0 $?
 }
 
+atf_test_case ip_helpers
+ip_helpers_head()
+{
+	atf_set descr "IPv4 addresses to numbers and back; malformed addresses refused"
+}
+ip_helpers_body()
+{
+	subr_setup
+	in_subr 'opnsense_ip2int 10.23.5.1; opnsense_int2ip 169280769; opnsense_int2ip $(opnsense_mask 24); opnsense_int2ip $(opnsense_mask 8); opnsense_ip2int 255.255.255.255'
+	atf_check -o inline:'169280769\n10.23.5.1\n255.255.255.0\n255.0.0.0\n4294967295\n' cat subr.out
+	for BAD in 10.23.5 10.23.5.256 10.023.5.1 a.b.c.d "10.23.5.1 " "" "1.2.3.4;x" 1.2.3.4.5; do
+		in_subr "opnsense_ip2int '${BAD}'"
+		atf_check_equal 1 $?
+	done
+}
+
+atf_test_case overlap
+overlap_head()
+{
+	atf_set descr "a LAN network overlaps WAN when they share addresses, either way round"
+}
+overlap_body()
+{
+	subr_setup
+	while read LAN PREFIX WAN MASK EXPECT; do
+		in_subr "opnsense_overlap ${LAN} ${PREFIX} ${WAN} ${MASK}" < /dev/null
+		atf_check_equal "${LAN}/${PREFIX} ${WAN}/${MASK}: ${EXPECT}" "${LAN}/${PREFIX} ${WAN}/${MASK}: $([ $? -eq 0 ] && echo yes || echo no)"
+	done <<'EOF'
+10.23.5.1 24 10.23.5.20 0xffffff00 yes
+10.23.5.1 24 10.23.6.20 0xffffff00 no
+10.0.0.1 8 10.23.5.20 0xffffff00 yes
+10.23.5.1 24 10.23.0.20 0xffff0000 yes
+192.168.10.1 24 192.168.1.20 0xffffff00 no
+192.168.10.1 24 192.168.11.255 0xfffffe00 yes
+EOF
+}
+
+# lan_conflict_setup: an installed system whose LAN is FAKE_CURRENT
+# ("<address>|<prefix>|<WAN device>") and a live system whose WAN has
+# FAKE_WAN ("<address> <0xnetmask>", none when empty)
+lan_conflict_setup()
+{
+	subr_setup
+	fake_program /usr/local/bin/php 'cat > /dev/null; echo "${FAKE_CURRENT-10.23.5.1|24|hn1}"'
+	cat > ${WORK}/bin/ifconfig <<'EOF'
+#!/bin/sh
+[ "${1}" = hn1 -a "${2}" = inet ] || exit 1
+[ -n "${FAKE_WAN}" ] || exit 0
+echo "${1}: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> metric 0 mtu 1500"
+echo "	inet ${FAKE_WAN% *} netmask ${FAKE_WAN#* } broadcast 10.23.5.255"
+EOF
+	chmod +x ${WORK}/bin/ifconfig
+}
+
+atf_test_case lan_conflict_default_in_use
+lan_conflict_default_in_use_head()
+{
+	atf_set descr "the default LAN 10.23.5.0/24 is already in use where WAN got its address: the clash is reported"
+}
+lan_conflict_default_in_use_body()
+{
+	lan_conflict_setup
+	export FAKE_WAN="10.23.5.20 0xffffff00"
+	in_subr opnsense_lan_conflict
+	atf_check_equal 0 $?
+	atf_check -o inline:'10.23.5.0/24 10.23.5.20\n' cat subr.out
+	# a larger upstream network around it, too
+	export FAKE_WAN="10.23.200.7 0xffff0000"
+	in_subr opnsense_lan_conflict
+	atf_check_equal 0 $?
+	atf_check -o inline:'10.23.5.0/24 10.23.200.7\n' cat subr.out
+}
+
+atf_test_case lan_conflict_none
+lan_conflict_none_head()
+{
+	atf_set descr "no clash: another WAN network, no WAN address yet, no fixed LAN address or no configuration"
+}
+lan_conflict_none_body()
+{
+	lan_conflict_setup
+	export FAKE_WAN="192.168.29.50 0xffffff00"
+	in_subr opnsense_lan_conflict
+	atf_check_equal 1 $?
+	atf_check -o empty cat subr.out
+	export FAKE_WAN=""
+	in_subr opnsense_lan_conflict
+	atf_check_equal 1 $?
+	export FAKE_WAN="10.23.5.20 0xffffff00"
+	export FAKE_CURRENT="dhcp||hn1"
+	in_subr opnsense_lan_conflict
+	atf_check_equal 1 $?
+	export FAKE_CURRENT=""
+	in_subr opnsense_lan_conflict
+	atf_check_equal 1 $?
+	atf_check -o empty cat subr.out
+}
+
 atf_init_test_cases()
 {
+	atf_add_test_case ip_helpers
+	atf_add_test_case overlap
+	atf_add_test_case lan_conflict_default_in_use
+	atf_add_test_case lan_conflict_none
 	atf_add_test_case rootpass_default_new
 	atf_add_test_case rootpass_default_installer_user
 	atf_add_test_case rootpass_default_imported
