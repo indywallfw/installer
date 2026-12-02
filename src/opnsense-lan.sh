@@ -26,7 +26,9 @@
 
 # LAN address of the installed system, for networks where the default
 # 10.23.5.1/24 is already in use. The IPv4 DHCP pool of LAN moves into the
-# new network with it; IPv6 (tracking WAN) is not touched.
+# new network with it; IPv6 (tracking WAN) is not touched. An address that
+# another device on LAN already answers for (ARP probe) is only kept when
+# the installer is told this firewall replaces that device.
 
 . ${OPNSENSE_SUBR:-/usr/libexec/bsdinstall/opnsense.subr} || exit 1
 
@@ -82,21 +84,24 @@ check()
 	fi
 }
 
-# opnsense-lan [--auto]
-#
-# Without --auto: the "LAN Address" item of the Final Configuration menu.
-# With --auto (after the root password and at Complete Install): the
-# address the installed system is to get, 10.23.5.1/24 unless another was
-# chosen or imported, is checked without a question and, when free, given
-# to the installed system and taken on the live LAN; only an address that
-# clashes is asked about. So the installed system never boots with the
-# install media's link-local LAN address and needs nothing on the console.
-AUTO=
-[ "${1}" = "--auto" ] && AUTO=yes
+# in_use <address>: another device on LAN answers for it: ask whether to
+# choose another address (true) or keep this one (false, e.g. this
+# firewall replaces that device); false when nobody answered
+in_use()
+{
+	bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
+	    --infobox "Checking whether ${1} is free on LAN..." 3 62
+	_BY=$(opnsense_lan_taken "${1}" "${LANIF}") || return 1
+	bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
+	    --yes-label "Choose another" --no-label "Use it anyway" --yesno \
+	    "${1} is already used by another device on LAN\n(MAC address ${_BY}). Two devices with the same address\ndisrupt the network. Use it anyway only if this firewall\nreplaces that device." 10 66
+	# only an explicit "Use it anyway" keeps it, not Esc (255)
+	[ $? -ne 1 ]
+}
 
-# the address the installed system is to get, WAN and LAN device
+# current LAN address, prefix, WAN and LAN device of the installed system
 IFS='|' read LANIP LANPREFIX WANIF LANIF <<EOF
-$(opnsense_lan_wanted)
+$(opnsense_lan_current)
 EOF
 
 if ! opnsense_ip2int "${LANIP}" > /dev/null; then
@@ -118,12 +123,32 @@ if [ -n "${CONFLICT}" ]; then
 	CLASH=yes
 	QUESTION="${CONFLICT% *} is already in use on the WAN side\n(WAN has ${CONFLICT#* }). Choose another LAN network for\nthis firewall, with its prefix length (e.g. 192.168.10.1/24):"
 else
-	INUSE=$(opnsense_lan_in_use)
-	if [ -n "${INUSE}" ]; then
-		CLASH=yes
-		QUESTION="${INUSE% *} is already used by another device on the LAN\n(${INUSE#* }). Choose another address for this firewall,\nwith its prefix length (e.g. 192.168.10.1/24):"
+	# or another device on LAN has the current address
+	TAKEN=$(opnsense_lan_taken "${LANIP}" "${LANIF}")
+	if [ -n "${TAKEN}" ]; then
+		QUESTION="${LANIP} is already used by another device on LAN\n(MAC address ${TAKEN}). Choose another LAN address for\nthis firewall, with its prefix length (e.g. 192.168.10.1/24):"
 	fi
 fi
+ANSWER=$(mktemp /tmp/lan.XXXXXX)
+
+while :; do
+	if ! bsddialog --backtitle "Indywall Installer" --title "${TITLE}" --clear \
+	    --inputbox "${QUESTION}" 11 62 "${VALUE}" 2> ${ANSWER}; then
+		rm -f ${ANSWER}
+		exit 0
+	fi
+	VALUE=$(cat ${ANSWER})
+	REASON=$(check "${VALUE}")
+	if [ -n "${REASON}" ]; then
+		bsddialog --backtitle "Indywall Installer" --title "${TITLE}" --ok-label "Back" \
+		    --msgbox "${REASON}" 7 66
+		continue
+	fi
+	# a valid address another device on LAN already has: choose another
+	# one, unless this firewall replaces that device
+	in_use "${VALUE%/*}" && continue
+	break
+done
 
 # KEEP: the address goes into the installed system but is not taken on the
 # live LAN (it clashes here; the firewall will run on another network)

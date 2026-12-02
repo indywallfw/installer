@@ -456,231 +456,87 @@ lan_conflict_none_body()
 	atf_check -o empty cat subr.out
 }
 
-# in_use_setup: the live system's network (net_stubs) and an installed
-# system whose LAN is FAKE_CURRENT ("<address>|<prefix>|<WAN>|<LAN>")
-in_use_setup()
+# lan_taken_setup: lan_conflict_setup and an ARP probe that logs "<device>
+# <address>" and answers with the MAC of FAKE_TAKEN ("<address>=<MAC> ...")
+lan_taken_setup()
 {
-	subr_setup
-	net_stubs
-	fake_program /usr/local/bin/php 'cat > /dev/null; echo "${FAKE_CURRENT-10.23.5.1|24|hn1|hn0}"'
+	lan_conflict_setup
+	cat > ${WORK}/bin/arpprobe <<'EOF'
+#!/bin/sh
+echo "$*" >> ${STUB}/arpprobe.log
+[ -z "${FAKE_PROBE_EXIT}" ] || exit ${FAKE_PROBE_EXIT}
+for T in ${FAKE_TAKEN}; do
+	[ "${T%%=*}" = "${2}" ] && { echo "${T#*=}"; exit 0; }
+done
+exit 1
+EOF
+	chmod +x ${WORK}/bin/arpprobe
+	export OPNSENSE_ARPPROBE=${WORK}/bin/arpprobe
 }
 
-atf_test_case ip_in_use_answered
-ip_in_use_answered_head()
+atf_test_case lan_taken
+lan_taken_head()
 {
-	atf_set descr "a device on the LAN answers ARP for the address: its MAC is printed; the temporary route and ARP entry are removed"
+	atf_set descr "opnsense_lan_taken: the MAC of another device answering for the address; false when free or when LAN cannot be probed"
 }
-ip_in_use_answered_body()
+lan_taken_body()
 {
-	in_use_setup
-	arp_answers 192.168.10.1 00:15:5d:38:01:18
-	in_subr 'opnsense_ip_in_use 192.168.10.1 hn0'
+	lan_taken_setup
+	export FAKE_TAKEN="10.23.5.1=a0:b1:c2:d3:e4:f5"
+	in_subr "opnsense_lan_taken 10.23.5.1 hn0"
 	atf_check_equal 0 $?
-	atf_check -o inline:'00:15:5d:38:01:18\n' cat subr.out
-	atf_check -o inline:'-n add -host 192.168.10.1 -interface hn0\n-n delete -host 192.168.10.1\n' cat ${STUB}/route.log
-	atf_check -o match:'^-c 2 -t 3 192\.168\.10\.1$' cat ${STUB}/ping.log
-	atf_check -o match:'^-d 192\.168\.10\.1$' cat ${STUB}/arp.log
-}
-
-atf_test_case ip_in_use_free
-ip_in_use_free_head()
-{
-	atf_set descr "nobody answers: not in use, nothing printed, nothing left behind"
-}
-ip_in_use_free_body()
-{
-	in_use_setup
-	arp_answers 192.168.10.7 00:15:5d:38:01:18
-	in_subr 'opnsense_ip_in_use 192.168.10.1 hn0'
+	atf_check -o inline:'a0:b1:c2:d3:e4:f5\n' cat subr.out
+	atf_check -o inline:'hn0 10.23.5.1\n' cat ${STUB}/arpprobe.log
+	in_subr "opnsense_lan_taken 10.23.5.2 hn0"
 	atf_check_equal 1 $?
 	atf_check -o empty cat subr.out
-	atf_check -o inline:'-n add -host 192.168.10.1 -interface hn0\n-n delete -host 192.168.10.1\n' cat ${STUB}/route.log
-	atf_check -o match:'^-d 192\.168\.10\.1$' cat ${STUB}/arp.log
-	# a route that could not be added (it existed) is not deleted
-	: > ${STUB}/route.log
-	export FAKE_ROUTE_FAIL=yes
-	in_subr 'opnsense_ip_in_use 192.168.10.1 hn0'
+	# a probe error is no answer
+	export FAKE_PROBE_EXIT=2
+	in_subr "opnsense_lan_taken 10.23.5.1 hn0"
 	atf_check_equal 1 $?
-	atf_check -o inline:'-n add -host 192.168.10.1 -interface hn0\n' cat ${STUB}/route.log
-}
-
-atf_test_case ip_in_use_own_address
-ip_in_use_own_address_head()
-{
-	atf_set descr "the live system's own LAN address: only the kernel's report of another device with it counts, for that address and device"
-}
-ip_in_use_own_address_body()
-{
-	in_use_setup
-	in_subr 'opnsense_ip_in_use 10.23.5.1 hn0'
+	unset FAKE_PROBE_EXIT
+	# no LAN device or no probe program: not probed at all
+	rm ${STUB}/arpprobe.log
+	in_subr "opnsense_lan_taken 10.23.5.1 ''"
 	atf_check_equal 1 $?
-	printf '%s\n' "arp: 00:15:5d:38:01:18 is using my IP address 10.23.5.10 on hn0!" \
-	    "arp: 00:15:5d:38:01:19 is using my IP address 10.23.5.1 on hn1!" \
-	    "arp: 00:15:5d:38:01:20 is using my IP address 10.23.501 on hn0!" > ${STUB}/dmesg
-	in_subr 'opnsense_ip_in_use 10.23.5.1 hn0'
+	atf_check -s exit:1 test -e ${STUB}/arpprobe.log
+	export OPNSENSE_ARPPROBE=${WORK}/bin/no-such-probe
+	in_subr "opnsense_lan_taken 10.23.5.1 hn0"
 	atf_check_equal 1 $?
-	echo "arp: 00:15:5d:38:01:21 is using my IP address 10.23.5.1 on hn0!" >> ${STUB}/dmesg
-	in_subr 'opnsense_ip_in_use 10.23.5.1 hn0'
-	atf_check_equal 0 $?
-	atf_check -o inline:'00:15:5d:38:01:21\n' cat subr.out
-	# no ARP request for its own address
-	atf_check -s exit:1 test -e ${STUB}/route.log
-	atf_check -s exit:1 test -e ${STUB}/ping.log
-}
-
-atf_test_case ip_in_use_unknown
-ip_in_use_unknown_head()
-{
-	atf_set descr "no LAN device, a device that does not exist or a malformed address: not in use, nothing asked"
-}
-ip_in_use_unknown_body()
-{
-	in_use_setup
-	arp_answers 192.168.10.1 00:15:5d:38:01:18
-	for CALL in 'opnsense_ip_in_use 192.168.10.1 ""' 'opnsense_ip_in_use 192.168.10.1 em7' \
-	    'opnsense_ip_in_use 192.168.10 hn0' 'opnsense_ip_in_use "1.2.3.4;x" hn0'; do
-		in_subr "${CALL}"
-		atf_check_equal 1 $?
-	done
-	atf_check -s exit:1 test -e ${STUB}/route.log
-}
-
-atf_test_case lan_in_use_and_problem
-lan_in_use_and_problem_head()
-{
-	atf_set descr "the installed system's LAN address in use on the LAN, and the menu's problem text for both clashes"
-}
-lan_in_use_and_problem_body()
-{
-	in_use_setup
-	in_subr opnsense_lan_problem
 	atf_check -o empty cat subr.out
-	# another device has the default address
-	echo "arp: 00:15:5d:38:01:18 is using my IP address 10.23.5.1 on hn0!" > ${STUB}/dmesg
-	in_subr opnsense_lan_in_use
-	atf_check_equal 0 $?
-	atf_check -o inline:'10.23.5.1 00:15:5d:38:01:18\n' cat subr.out
-	in_subr opnsense_lan_problem
-	atf_check -o inline:'10.23.5.1 is used by 00:15:5d:38:01:18 on LAN\n' cat subr.out
-	# a custom address another device answers for
-	export FAKE_CURRENT="192.168.10.1|24|hn1|hn0"
-	arp_answers 192.168.10.1 00:15:5d:38:01:22
-	in_subr opnsense_lan_problem
-	atf_check -o inline:'192.168.10.1 is used by 00:15:5d:38:01:22 on LAN\n' cat subr.out
-	# the WAN clash comes first
+}
+
+atf_test_case lan_current_taken
+lan_current_taken_head()
+{
+	atf_set descr "the installed system's LAN address is used by another device on its LAN device: \"<address> <MAC>\""
+}
+lan_current_taken_body()
+{
+	lan_taken_setup
 	export FAKE_CURRENT="10.23.5.1|24|hn1|hn0"
-	export FAKE_WAN="10.23.5.20 0xffffff00"
-	in_subr opnsense_lan_problem
-	atf_check -o inline:'10.23.5.0/24 is in use on WAN\n' cat subr.out
-}
-
-atf_test_case link_local_and_pending
-link_local_and_pending_head()
-{
-	atf_set descr "the install media's link-local range, and an installed system that still has it"
-}
-link_local_and_pending_body()
-{
-	in_use_setup
-	for A in 169.254.7.42 169.254.1.1 169.254.254.254; do
-		in_subr "opnsense_is_link_local ${A}"
-		atf_check_equal 0 $?
-	done
-	for A in 10.23.5.1 169.25.4.1 169.254.7 169.254.7.420 dhcp ""; do
-		in_subr "opnsense_is_link_local '${A}'"
-		atf_check_equal 1 $?
-	done
-	export FAKE_CURRENT="169.254.7.42|16|hn1|hn0"
-	in_subr opnsense_lan_pending
+	export FAKE_TAKEN="10.23.5.1=a0:b1:c2:d3:e4:f5"
+	in_subr opnsense_lan_current_taken
 	atf_check_equal 0 $?
-	for C in "10.23.5.1|24|hn1|hn0" "dhcp||hn1|hn0" ""; do
+	atf_check -o inline:'10.23.5.1 a0:b1:c2:d3:e4:f5\n' cat subr.out
+	atf_check -o inline:'hn0 10.23.5.1\n' cat ${STUB}/arpprobe.log
+	# free, no fixed address, no LAN device, no configuration
+	export FAKE_TAKEN=""
+	in_subr opnsense_lan_current_taken
+	atf_check_equal 1 $?
+	export FAKE_TAKEN="10.23.5.1=a0:b1:c2:d3:e4:f5"
+	for C in "dhcp||hn1|hn0" "10.23.5.1|24|hn1" ""; do
 		export FAKE_CURRENT="${C}"
-		in_subr opnsense_lan_pending
+		in_subr opnsense_lan_current_taken
 		atf_check_equal 1 $?
+		atf_check -o empty cat subr.out
 	done
-}
-
-atf_test_case lan_wanted
-lan_wanted_head()
-{
-	atf_set descr "the address the installed system is to get: its own, or while link-local the saved one, else the factory default"
-}
-lan_wanted_body()
-{
-	in_use_setup
-	export FAKE_CURRENT="192.168.10.1|24|hn1|hn0"
-	in_subr opnsense_lan_wanted
-	atf_check -o inline:'192.168.10.1|24|hn1|hn0\n' cat subr.out
-	export FAKE_CURRENT="169.254.7.42|16|hn1|hn0"
-	echo "192.168.50.1|23" > ${OPNSENSE_LIVE_LAN}
-	in_subr opnsense_lan_wanted
-	atf_check -o inline:'192.168.50.1|23|hn1|hn0\n' cat subr.out
-	# no saved address, a broken one or a link-local one: the factory default
-	for SAVED in "" "nonsense|24" "169.254.9.9|16"; do
-		printf '%s\n' "${SAVED}" > ${OPNSENSE_LIVE_LAN}
-		in_subr opnsense_lan_wanted
-		atf_check -o inline:'10.23.5.1|24|hn1|hn0\n' cat subr.out
-	done
-	rm ${OPNSENSE_LIVE_LAN}
-	in_subr opnsense_lan_wanted
-	atf_check -o inline:'10.23.5.1|24|hn1|hn0\n' cat subr.out
-	# the checks look at the wanted address, not the link-local one (the live
-	# LAN is on the link-local address, so 10.23.5.1 is asked for with ARP)
-	export FAKE_LAN="169.254.7.42 0xffff0000"
-	arp_answers 10.23.5.1 00:15:5d:38:01:30
-	in_subr opnsense_lan_in_use
-	atf_check -o inline:'10.23.5.1 00:15:5d:38:01:30\n' cat subr.out
+	# the WAN check still reads the WAN device with a LAN device after it
+	export FAKE_CURRENT="10.23.5.1|24|hn1|hn0"
 	export FAKE_WAN="10.23.5.20 0xffffff00"
 	in_subr opnsense_lan_conflict
-	atf_check -o inline:'10.23.5.0/24 10.23.5.20\n' cat subr.out
-}
-
-atf_test_case lan_claim
-lan_claim_head()
-{
-	atf_set descr "the live LAN takes the address given; a new one replaces the one taken before; the same one twice is taken once"
-}
-lan_claim_body()
-{
-	in_use_setup
-	in_subr 'opnsense_lan_claim 10.23.5.1 24 hn0'
 	atf_check_equal 0 $?
-	atf_check -o inline:'10.23.5.1\n' cat ${OPNSENSE_LAN_CLAIMED}
-	in_subr 'opnsense_lan_claim 10.23.5.1 24 hn0'
-	in_subr 'opnsense_lan_claim 192.168.20.1 24 hn0'
-	atf_check -o inline:'hn0 inet 10.23.5.1/24 alias\nhn0 inet 10.23.5.1 -alias\nhn0 inet 192.168.20.1/24 alias\n' \
-	    grep -E 'alias$' ${STUB}/ifconfig.log
-	atf_check -o inline:'192.168.20.1\n' cat ${OPNSENSE_LAN_CLAIMED}
-	# no LAN device: nothing taken
-	in_subr 'opnsense_lan_claim 192.168.30.1 24 em9'
-	atf_check_equal 1 $?
-	in_subr 'opnsense_lan_claim 192.168.30.1 24 ""'
-	atf_check_equal 1 $?
-	atf_check -o inline:'192.168.20.1\n' cat ${OPNSENSE_LAN_CLAIMED}
-}
-
-atf_test_case lan_label
-lan_label_head()
-{
-	atf_set descr "the menu's LAN Address line: the address, a note while it still has to be given, or what is wrong"
-}
-lan_label_body()
-{
-	in_use_setup
-	export FAKE_LAN="169.254.7.42 0xffff0000"
-	export FAKE_CURRENT="169.254.7.42|16|hn1|hn0"
-	echo "10.23.5.1|24" > ${OPNSENSE_LIVE_LAN}
-	in_subr opnsense_lan_label
-	atf_check -o inline:'LAN IP of this firewall: 10.23.5.1/24 (checked at Complete Install)\n' cat subr.out
-	export FAKE_CURRENT="10.23.5.1|24|hn1|hn0"
-	in_subr opnsense_lan_label
-	atf_check -o inline:'LAN IP of this firewall: 10.23.5.1/24\n' cat subr.out
-	arp_answers 10.23.5.1 00:15:5d:38:01:30
-	in_subr opnsense_lan_label
-	atf_check -o inline:'Change required: 10.23.5.1 is used by 00:15:5d:38:01:30 on LAN\n' cat subr.out
-	export FAKE_CURRENT="dhcp||hn1|hn0"
-	in_subr opnsense_lan_label
-	atf_check -o inline:'LAN IP of this firewall (set on the console after installing)\n' cat subr.out
+	atf_check -o inline:'10.23.5.0/24 10.23.5.20\n' cat subr.out
 }
 
 atf_init_test_cases()
@@ -698,6 +554,8 @@ atf_init_test_cases()
 	atf_add_test_case overlap
 	atf_add_test_case lan_conflict_default_in_use
 	atf_add_test_case lan_conflict_none
+	atf_add_test_case lan_taken
+	atf_add_test_case lan_current_taken
 	atf_add_test_case rootpass_default_new
 	atf_add_test_case rootpass_default_installer_user
 	atf_add_test_case rootpass_default_imported

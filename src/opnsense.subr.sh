@@ -168,8 +168,7 @@ opnsense_mask()
 }
 
 # opnsense_lan_current: "<address>|<prefix>|<WAN device>|<LAN device>" of
-# the installed system's LAN and WAN (the live system uses the same
-# interface assignment)
+# the installed system's LAN and WAN
 opnsense_lan_current()
 {
 	echo '<?php $c = @simplexml_load_file("/conf/config.xml");
@@ -177,155 +176,33 @@ opnsense_lan_current()
 	    chroot ${BSDINSTALL_CHROOT} /usr/local/bin/php 2> /dev/null
 }
 
-# where core's install media hook (rc.syshook.d/early/20-livemode-lan) left
-# the LAN address it moved off: "<address>|<prefix>"
-OPNSENSE_LIVE_LAN=${OPNSENSE_LIVE_LAN:-/tmp/indywall-live-lan}
-# the address the installer took on the live LAN (opnsense_lan_claim)
-OPNSENSE_LAN_CLAIMED=${OPNSENSE_LAN_CLAIMED:-/tmp/indywall-lan-claimed}
+# the ARP probe (opnsense-arpprobe.py), replaced by the tests
+OPNSENSE_ARPPROBE=${OPNSENSE_ARPPROBE:-/usr/libexec/bsdinstall/opnsense-arpprobe}
 
-# opnsense_is_link_local <address>: the install media's LAN range
-opnsense_is_link_local()
+# opnsense_lan_taken <address> <LAN device>: another device on the network
+# of <LAN device> answers for <address> (an ARP probe from the live system,
+# which may hold the address itself): prints that device's MAC address.
+# False when nobody answered, and when LAN could not be probed (no device
+# name, no probe program, probe error): the installer must not stop there.
+opnsense_lan_taken()
 {
-	case "${1}" in
-	169.254.*)
-		opnsense_ip2int "${1}" > /dev/null
-		;;
-	*)
-		return 1
-		;;
-	esac
+	[ -n "${1}" -a -n "${2}" -a -x "${OPNSENSE_ARPPROBE}" ] || return 1
+	_LT_MAC=$(${OPNSENSE_ARPPROBE} "${2}" "${1}" 2> /dev/null) || return 1
+	[ -n "${_LT_MAC}" ] || return 1
+	echo "${_LT_MAC}"
 }
 
-# opnsense_lan_pending: the installed system still has the install media's
-# link-local LAN address: the installer has not given it its own yet
-opnsense_lan_pending()
+# opnsense_lan_current_taken: the installed system's LAN address (the
+# default 10.23.5.1 or one set before) is already used by another device on
+# LAN: prints "<address> <MAC address>"; false otherwise
+opnsense_lan_current_taken()
 {
-	IFS='|' read _LP_IP _LP_REST <<EOF
+	IFS='|' read _LT_IP _LT_PREFIX _LT_WANIF _LT_LANIF <<EOF
 $(opnsense_lan_current)
 EOF
-	opnsense_is_link_local "${_LP_IP}"
-}
-
-# opnsense_lan_wanted: "<address>|<prefix>|<WAN device>|<LAN device>" the
-# installed system is to get: its own LAN address, or while that is still
-# the install media's link-local one, the address the media moved off (the
-# default 10.23.5.1/24, or an imported configuration's), else the factory
-# default
-opnsense_lan_wanted()
-{
-	IFS='|' read _LW_IP _LW_PREFIX _LW_WANIF _LW_LANIF <<EOF
-$(opnsense_lan_current)
-EOF
-	if opnsense_is_link_local "${_LW_IP}"; then
-		IFS='|' read _LW_IP _LW_PREFIX <<EOF
-$(cat ${OPNSENSE_LIVE_LAN} 2> /dev/null)
-EOF
-		if ! opnsense_ip2int "${_LW_IP}" > /dev/null || opnsense_is_link_local "${_LW_IP}"; then
-			_LW_IP=10.23.5.1
-			_LW_PREFIX=24
-		fi
-	fi
-	echo "${_LW_IP}|${_LW_PREFIX}|${_LW_WANIF}|${_LW_LANIF}"
-}
-
-# opnsense_lan_claim <address> <prefix> <LAN device>: the live system takes
-# the address the installed system gets on the live LAN, so it is in use
-# from now on (another image checking it sees it taken) and the console and
-# web GUI answer on it; an address claimed before is given up
-opnsense_lan_claim()
-{
-	[ -n "${3}" ] && ifconfig "${3}" > /dev/null 2>&1 || return 1
-	_CL_OLD=$(cat ${OPNSENSE_LAN_CLAIMED} 2> /dev/null)
-	if [ -n "${_CL_OLD}" -a "${_CL_OLD}" != "${1}" ]; then
-		ifconfig "${3}" inet "${_CL_OLD}" -alias > /dev/null 2>&1
-	fi
-	if [ "${_CL_OLD}" != "${1}" ]; then
-		ifconfig "${3}" inet "${1}/${2}" alias > /dev/null 2>&1 || return 1
-		echo "${1}" > ${OPNSENSE_LAN_CLAIMED}
-	fi
-}
-
-# opnsense_ip_in_use <address> <LAN device>: another device on the LAN
-# segment has <address>: prints its MAC address. False when no device
-# answers, or without the device.
-#
-# An address the live system does not have is asked for with ARP, which a
-# device answers even when it ignores ping: a temporary host route sends
-# the request out of <device> whatever the address's network (the live
-# system's LAN is still the default network). For an address the live
-# system itself has on <device> (the default 10.23.5.1), the kernel's
-# report of another device using it counts.
-opnsense_ip_in_use()
-{
-	_IU_IP=${1}
-	_IU_DEV=${2}
-	opnsense_ip2int "${_IU_IP}" > /dev/null || return 1
-	[ -n "${_IU_DEV}" ] && ifconfig "${_IU_DEV}" > /dev/null 2>&1 || return 1
-	_IU_RE=$(echo "${_IU_IP}" | sed 's/\./\\./g')
-	if ifconfig "${_IU_DEV}" inet 2> /dev/null | awk '$1 == "inet" { print $2 }' | grep -qx "${_IU_RE}"; then
-		_IU_MAC=$(dmesg 2> /dev/null | sed -n -E \
-		    "s/^arp: ([0-9a-f]{2}(:[0-9a-f]{2}){5}) is using my IP address ${_IU_RE} on ${_IU_DEV}!.*/\1/p" | tail -n 1)
-	else
-		_IU_ROUTE=
-		if route -n add -host "${_IU_IP}" -interface "${_IU_DEV}" > /dev/null 2>&1; then
-			_IU_ROUTE=yes
-		fi
-		ping -c 2 -t 3 "${_IU_IP}" > /dev/null 2>&1
-		_IU_MAC=$(arp -n "${_IU_IP}" 2> /dev/null | \
-		    sed -n -E "s/^.* at ([0-9a-f]{2}(:[0-9a-f]{2}){5}) on ${_IU_DEV} .*/\1/p" | head -n 1)
-		# leave no trace, the address may become the firewall's own: the
-		# ARP entry first, as it hangs off the host route
-		arp -d "${_IU_IP}" > /dev/null 2>&1
-		[ -n "${_IU_ROUTE}" ] && route -n delete -host "${_IU_IP}" > /dev/null 2>&1
-	fi
-	[ -n "${_IU_MAC}" ] || return 1
-	echo "${_IU_MAC}"
-}
-
-# opnsense_lan_problem: what is wrong with the installed system's LAN
-# address where it is being installed, as the Final Configuration menu says
-# it: its network is in use on WAN, or another device on the LAN has the
-# address; nothing when neither
-opnsense_lan_problem()
-{
-	if _LP=$(opnsense_lan_conflict); then
-		echo "${_LP% *} is in use on WAN"
-	elif _LP=$(opnsense_lan_in_use); then
-		echo "${_LP% *} is used by ${_LP#* } on LAN"
-	fi
-}
-
-# opnsense_lan_label: the "LAN Address" line of the Final Configuration
-# menu: what is wrong with the address the installed system is to get, or
-# the address (with a note while it still has to be checked and given)
-opnsense_lan_label()
-{
-	_LL=$(opnsense_lan_problem)
-	if [ -n "${_LL}" ]; then
-		echo "Change required: ${_LL}"
-		return 0
-	fi
-	IFS='|' read _LL_IP _LL_PREFIX _LL_REST <<EOF
-$(opnsense_lan_wanted)
-EOF
-	if ! opnsense_ip2int "${_LL_IP}" > /dev/null; then
-		echo "LAN IP of this firewall (set on the console after installing)"
-	elif opnsense_lan_pending; then
-		echo "LAN IP of this firewall: ${_LL_IP}/${_LL_PREFIX} (checked at Complete Install)"
-	else
-		echo "LAN IP of this firewall: ${_LL_IP}/${_LL_PREFIX}"
-	fi
-}
-
-# opnsense_lan_in_use: another device on the LAN already has the address
-# the installed system is to get: prints "<address> <MAC address>"
-opnsense_lan_in_use()
-{
-	IFS='|' read _LU_IP _LU_PREFIX _LU_WANIF _LU_LANIF <<EOF
-$(opnsense_lan_wanted)
-EOF
-	_LU_MAC=$(opnsense_ip_in_use "${_LU_IP}" "${_LU_LANIF}") || return 1
-	echo "${_LU_IP} ${_LU_MAC}"
+	opnsense_ip2int "${_LT_IP}" > /dev/null || return 1
+	_LT_BY=$(opnsense_lan_taken "${_LT_IP}" "${_LT_LANIF}") || return 1
+	echo "${_LT_IP} ${_LT_BY}"
 }
 
 # opnsense_wan_network <device>: "<address> <0xnetmask>" the live system has
@@ -354,7 +231,7 @@ opnsense_overlap()
 opnsense_lan_conflict()
 {
 	IFS='|' read _LC_IP _LC_PREFIX _LC_WANIF _LC_LANIF <<EOF
-$(opnsense_lan_wanted)
+$(opnsense_lan_current)
 EOF
 	_LC_INT=$(opnsense_ip2int "${_LC_IP}") || return 1
 	echo "${_LC_PREFIX}" | grep -Eqx '[0-9]{1,2}' && [ ${_LC_PREFIX} -le 32 ] || return 1

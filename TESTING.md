@@ -54,6 +54,16 @@ tests do not need root and never touch disks.
 | `src/opnsense-rootpass.sh` | `tests/rootpass_test` |
 | `src/opnsense-license.sh`, `src/opnsense-geoip.sh` | `tests/license_test` |
 | `src/opnsense.subr.sh` | `tests/subr_test` |
+| `src/opnsense-arpprobe.py` | `tests/arpprobe_test` |
+
+- `tests/arpprobe_test` checks the probe's frames, how it reads answers and
+  its exit codes (an error must never read as "address free") without a
+  network. Its `live` case sends real probes and needs root and three
+  settings, for example on the build VM:
+  `kyua -v test_suites.indywall-installer.arpprobe_if=hn0
+  -v test_suites.indywall-installer.arpprobe_used=10.0.0.50
+  -v test_suites.indywall-installer.arpprobe_free=10.0.0.233
+  test arpprobe_test:live` in `tests/` (as root). It is skipped otherwise.
 
 - `tests/stubs.subr` replaces `bsddialog` (queued answers; every call is
   logged so tests can check prompts and prefilled values), `chroot`,

@@ -44,7 +44,29 @@ fi
 cat > ${STUB}/php.stdin
 echo "$*" >> ${STUB}/php.saved
 echo "LAN address: ${2}/${3}"'
-	net_stubs
+	# ifconfig <device> inet: the WAN address the live system has (FAKE_WAN
+	# "<address> <0xnetmask>"), nothing while WAN has none
+	cat > ${WORK}/bin/ifconfig <<'EOF'
+#!/bin/sh
+echo "$*" >> ${STUB}/ifconfig.log
+[ -n "${FAKE_WAN}" ] || exit 0
+echo "${1}: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500"
+echo "	inet ${FAKE_WAN% *} netmask ${FAKE_WAN#* } broadcast 192.0.2.255"
+EOF
+	chmod +x ${WORK}/bin/ifconfig
+	# the ARP probe: "<device> <address>" logged; FAKE_TAKEN lists
+	# "<address>=<MAC>" of other devices on LAN, FAKE_PROBE_EXIT fails it
+	cat > ${WORK}/bin/arpprobe <<'EOF'
+#!/bin/sh
+echo "$*" >> ${STUB}/arpprobe.log
+[ -z "${FAKE_PROBE_EXIT}" ] || exit ${FAKE_PROBE_EXIT}
+for T in ${FAKE_TAKEN}; do
+	[ "${T%%=*}" = "${2}" ] && { echo "${T#*=}"; exit 0; }
+done
+exit 1
+EOF
+	chmod +x ${WORK}/bin/arpprobe
+	export OPNSENSE_ARPPROBE=${WORK}/bin/arpprobe
 	# the shared helpers from the source tree, not the installed system
 	export OPNSENSE_SUBR=${SRC}/opnsense.subr.sh
 }
@@ -463,6 +485,115 @@ cancel_body()
 	atf_check -s exit:1 test -e ${STUB}/php.saved
 }
 
+atf_test_case taken_choose_another
+taken_choose_another_head()
+{
+	atf_set descr "an address another device on LAN answers for is not saved: the installer names the device and asks for another one"
+}
+taken_choose_another_body()
+{
+	lan_setup
+	export FAKE_TAKEN="192.168.10.1=a0:b1:c2:d3:e4:f5"
+	answer "0|192.168.10.1/24" "0|" "0|192.168.10.2/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -o inline:'-- 192.168.10.2 24 192.168.10.100 192.168.10.199\n' cat ${STUB}/php.saved
+	# probed on the LAN device of the installed system, each address typed
+	atf_check -o match:'^hn0 192\.168\.10\.1$' -o match:'^hn0 192\.168\.10\.2$' cat ${STUB}/arpprobe.log
+	dialogs --yesno > ask
+	atf_check_equal 1 $(wc -l < ask)
+	atf_check -o match:'192\.168\.10\.1 is already used by another device on LAN' \
+	    -o match:'MAC address a0:b1:c2:d3:e4:f5' -o match:'\|Choose another\|' -o match:'\|Use it anyway\|' cat ask
+	# asked again with the value typed
+	dialogs --inputbox | sed -n 2p > second
+	atf_check -o match:'\|192\.168\.10\.1/24$' cat second
+}
+
+atf_test_case taken_use_anyway
+taken_use_anyway_head()
+{
+	atf_set descr "\"Use it anyway\" keeps an address another device has (this firewall replaces it)"
+}
+taken_use_anyway_body()
+{
+	lan_setup
+	export FAKE_TAKEN="192.168.1.1=a0:b1:c2:d3:e4:f5"
+	answer "0|192.168.1.1/24" "1|"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -o inline:'-- 192.168.1.1 24 192.168.1.100 192.168.1.199\n' cat ${STUB}/php.saved
+}
+
+atf_test_case taken_escape
+taken_escape_head()
+{
+	atf_set descr "Esc on the question does not keep an address in use: it asks again"
+}
+taken_escape_body()
+{
+	lan_setup
+	export FAKE_TAKEN="192.168.10.1=a0:b1:c2:d3:e4:f5"
+	answer "0|192.168.10.1/24" "255|" "0|192.168.10.2/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	atf_check -o inline:'-- 192.168.10.2 24 192.168.10.100 192.168.10.199\n' cat ${STUB}/php.saved
+}
+
+atf_test_case default_taken
+default_taken_head()
+{
+	atf_set descr "another device already has the default 10.23.5.1: the question says so, keeping it is questioned, another address is saved"
+}
+default_taken_body()
+{
+	lan_setup
+	export FAKE_TAKEN="10.23.5.1=a0:b1:c2:d3:e4:f5"
+	answer "0|10.23.5.1/24" "0|" "0|10.23.6.1/24"
+	run_script opnsense-lan
+	atf_check_equal 0 $?
+	dialogs --inputbox | sed -n 1p > first
+	atf_check -o match:'10\.23\.5\.1 is already used by another device on LAN' \
+	    -o match:'MAC address a0:b1:c2:d3:e4:f5' -o match:'\|10\.23\.5\.1/24$' cat first
+	dialogs --yesno > ask
+	atf_check -o match:'10\.23\.5\.1 is already used by another device' cat ask
+	atf_check -o inline:'-- 10.23.6.1 24 10.23.6.100 10.23.6.199\n' cat ${STUB}/php.saved
+}
+
+atf_test_case free_address
+free_address_head()
+{
+	atf_set descr "a free address is probed once and saved without a question"
+}
+free_address_body()
+{
+	lan_setup
+	export FAKE_TAKEN="192.168.10.1=a0:b1:c2:d3:e4:f5"
+	atf_check_equal "-- 192.168.10.3 24 192.168.10.100 192.168.10.199" "$(try 192.168.10.3/24)"
+	atf_check -o match:'^hn0 192\.168\.10\.3$' tail -n 1 ${STUB}/arpprobe.log
+	atf_check -s exit:1 grep -q -- '--yesno' ${STUB}/bsddialog.log
+}
+
+atf_test_case probe_unavailable
+probe_unavailable_head()
+{
+	atf_set descr "when LAN cannot be probed (probe error, no probe program, no LAN device) the address is saved"
+}
+probe_unavailable_body()
+{
+	lan_setup
+	export FAKE_TAKEN="192.168.10.1=a0:b1:c2:d3:e4:f5"
+	export FAKE_PROBE_EXIT=2
+	atf_check_equal "-- 192.168.10.1 24 192.168.10.100 192.168.10.199" "$(try 192.168.10.1/24)"
+	unset FAKE_PROBE_EXIT
+	export OPNSENSE_ARPPROBE=${WORK}/bin/no-such-probe
+	atf_check_equal "-- 192.168.10.1 24 192.168.10.100 192.168.10.199" "$(try 192.168.10.1/24)"
+	export OPNSENSE_ARPPROBE=${WORK}/bin/arpprobe
+	export FAKE_CURRENT="10.23.5.1|24|hn1"
+	rm -f ${STUB}/arpprobe.log
+	atf_check_equal "-- 192.168.10.1 24 192.168.10.100 192.168.10.199" "$(try 192.168.10.1/24)"
+	atf_check -s exit:1 test -e ${STUB}/arpprobe.log
+}
+
 atf_test_case php_save
 php_save_head()
 {
@@ -546,5 +677,11 @@ atf_init_test_cases()
 	atf_add_test_case no_static_lan
 	atf_add_test_case retry_then_save
 	atf_add_test_case cancel
+	atf_add_test_case taken_choose_another
+	atf_add_test_case taken_use_anyway
+	atf_add_test_case taken_escape
+	atf_add_test_case default_taken
+	atf_add_test_case free_address
+	atf_add_test_case probe_unavailable
 	atf_add_test_case php_save
 }
