@@ -417,10 +417,21 @@ rootpass_default() {
 	(. /usr/libexec/bsdinstall/opnsense.subr || exit 0; opnsense_rootpass_default)
 }
 
+# the installed system's LAN network is already in use on the WAN side
+# (e.g. the default 10.23.5.0/24 upstream): prints "<network> <WAN address>"
+lan_conflict() {
+	(. /usr/libexec/bsdinstall/opnsense.subr || exit 1; opnsense_lan_conflict)
+}
+
 finalconfig() {
 	ROOTPASS="Change root password"
 	if rootpass_default; then
 		ROOTPASS="Set root password (required)"
+	fi
+	LANADDR="LAN IP of this firewall (default 10.23.5.1/24)"
+	CONFLICT=$(lan_conflict)
+	if [ -n "${CONFLICT}" ]; then
+		LANADDR="Change required: ${CONFLICT% *} is in use on WAN"
 	fi
 	exec 5>&1
 	REVISIT=$(bsddialog --backtitle "Indywall Installer" \
@@ -428,6 +439,7 @@ finalconfig() {
 	    "Setup of your ${PRODUCT_NAME} system is nearly complete." 0 0 0 \
 		"Root Password" "${ROOTPASS}" \
 		"Host Name" "Name of this system (default Indywall)" \
+		"LAN Address" "${LANADDR}" \
 		"GeoIP Database" "MaxMind key for country blocking" \
 		"License Key" "Indywall license key (activated online)" \
 		"Complete Install" "Confirm and exit" 2>&1 1>&5)
@@ -440,6 +452,10 @@ finalconfig() {
 		;;
 	"Host Name")
 		bsdinstall opnsense-hostname
+		finalconfig
+		;;
+	"LAN Address")
+		bsdinstall opnsense-lan
 		finalconfig
 		;;
 	"GeoIP Database")
@@ -456,6 +472,11 @@ finalconfig() {
 			    --msgbox "Set a root password before completing the installation:\nthe default password is publicly known." 7 62
 			bsdinstall opnsense-rootpass
 			finalconfig
+		elif [ -n "$(lan_conflict)" ] && bsddialog --backtitle "Indywall Installer" \
+		    --title "LAN Address" --yes-label "Change it" --no-label "Keep it" --yesno \
+		    "The LAN network of this firewall is already in use on the WAN side,\nso LAN and WAN would clash here. Keep it only if the firewall\nwill run on another network. Change the LAN address now?" 9 72; then
+			bsdinstall opnsense-lan
+			finalconfig
 		fi
 		;;
 	esac
@@ -464,6 +485,11 @@ finalconfig() {
 # a new system must not keep the default root password, so ask right away
 if rootpass_default; then
 	bsdinstall opnsense-rootpass
+fi
+
+# nor a LAN network that is already in use where it is installed
+if [ -n "$(lan_conflict)" ]; then
+	bsdinstall opnsense-lan
 fi
 
 # Allow user to change his mind
