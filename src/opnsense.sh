@@ -430,27 +430,12 @@ lan_pending() {
 	(. /usr/libexec/bsdinstall/opnsense.subr || exit 1; opnsense_lan_pending)
 }
 
-# another device on LAN already has the installed system's LAN address
-# (e.g. a router at 10.23.5.1): prints "<address> <MAC address>"
-lan_taken() {
-	(. /usr/libexec/bsdinstall/opnsense.subr || exit 1; opnsense_lan_current_taken)
-}
-
 finalconfig() {
 	ROOTPASS="Change root password"
 	if rootpass_default; then
 		ROOTPASS="Set root password (required)"
 	fi
-	LANADDR="LAN IP of this firewall (default 10.23.5.1/24)"
-	CONFLICT=$(lan_conflict)
-	if [ -n "${CONFLICT}" ]; then
-		LANADDR="Change required: ${CONFLICT% *} is in use on WAN"
-	else
-		TAKEN=$(lan_taken)
-		if [ -n "${TAKEN}" ]; then
-			LANADDR="Change required: ${TAKEN% *} is used by another device"
-		fi
-	fi
+	LANADDR=$(lan_label)
 	exec 5>&1
 	REVISIT=$(bsddialog --backtitle "Indywall Installer" \
 	    --title "Final Configuration" --no-cancel --menu \
@@ -490,16 +475,13 @@ finalconfig() {
 			    --msgbox "Set a root password before completing the installation:\nthe default password is publicly known." 7 62
 			bsdinstall opnsense-rootpass
 			finalconfig
-		elif [ -n "$(lan_conflict)" ] && bsddialog --backtitle "Indywall Installer" \
-		    --title "LAN Address" --yes-label "Change it" --no-label "Keep it" --yesno \
-		    "The LAN network of this firewall is already in use on the WAN side,\nso LAN and WAN would clash here. Keep it only if the firewall\nwill run on another network. Change the LAN address now?" 9 72; then
-			bsdinstall opnsense-lan
-			finalconfig
-		elif TAKEN=$(lan_taken) && bsddialog --backtitle "Indywall Installer" \
-		    --title "LAN Address" --yes-label "Change it" --no-label "Keep it" --yesno \
-		    "The LAN address ${TAKEN% *} of this firewall is already used by another\ndevice on LAN (MAC address ${TAKEN#* }). Keep it only if this\nfirewall replaces that device. Change the LAN address now?" 9 76; then
-			bsdinstall opnsense-lan
-			finalconfig
+		elif lan_pending; then
+			# never the install media's link-local address: check and give
+			# the address now (asks only when it clashes), then finish
+			bsdinstall opnsense-lan --auto
+			if lan_pending; then
+				finalconfig
+			fi
 		fi
 		;;
 	esac
@@ -510,11 +492,11 @@ if rootpass_default; then
 	bsdinstall opnsense-rootpass
 fi
 
-# nor a LAN network that is already in use where it is installed, or a LAN
-# address another device already has
-if [ -n "$(lan_conflict)" ] || [ -n "$(lan_taken)" ]; then
-	bsdinstall opnsense-lan
-fi
+# then the LAN address, checked on the LAN with ARP: when it is free it is
+# given to the installed system and taken on the live LAN without a
+# question; only an address another device has (or a network in use on
+# WAN) is asked about
+bsdinstall opnsense-lan --auto
 
 # Allow user to change his mind
 finalconfig
