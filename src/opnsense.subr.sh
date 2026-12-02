@@ -167,13 +167,75 @@ opnsense_mask()
 	echo $(( (0xffffffff << (32 - ${1})) & 0xffffffff ))
 }
 
-# opnsense_lan_current: "<address>|<prefix>|<WAN device>" of the installed
-# system's LAN and WAN
+# opnsense_lan_current: "<address>|<prefix>|<WAN device>|<LAN device>" of
+# the installed system's LAN and WAN (the live system uses the same
+# interface assignment)
 opnsense_lan_current()
 {
 	echo '<?php $c = @simplexml_load_file("/conf/config.xml");
-	    if ($c !== false) { echo $c->interfaces->lan->ipaddr, "|", $c->interfaces->lan->subnet, "|", $c->interfaces->wan->if; }' | \
+	    if ($c !== false) { echo $c->interfaces->lan->ipaddr, "|", $c->interfaces->lan->subnet, "|", $c->interfaces->wan->if, "|", $c->interfaces->lan->if; }' | \
 	    chroot ${BSDINSTALL_CHROOT} /usr/local/bin/php 2> /dev/null
+}
+
+# opnsense_ip_in_use <address> <LAN device>: another device on the LAN
+# segment has <address>: prints its MAC address. False when no device
+# answers, or without the device.
+#
+# An address the live system does not have is asked for with ARP, which a
+# device answers even when it ignores ping: a temporary host route sends
+# the request out of <device> whatever the address's network (the live
+# system's LAN is still the default network). For an address the live
+# system itself has on <device> (the default 10.23.5.1), the kernel's
+# report of another device using it counts.
+opnsense_ip_in_use()
+{
+	_IU_IP=${1}
+	_IU_DEV=${2}
+	opnsense_ip2int "${_IU_IP}" > /dev/null || return 1
+	[ -n "${_IU_DEV}" ] && ifconfig "${_IU_DEV}" > /dev/null 2>&1 || return 1
+	_IU_RE=$(echo "${_IU_IP}" | sed 's/\./\\./g')
+	if ifconfig "${_IU_DEV}" inet 2> /dev/null | awk '$1 == "inet" { print $2 }' | grep -qx "${_IU_RE}"; then
+		_IU_MAC=$(dmesg 2> /dev/null | sed -n -E \
+		    "s/^arp: ([0-9a-f]{2}(:[0-9a-f]{2}){5}) is using my IP address ${_IU_RE} on ${_IU_DEV}!.*/\1/p" | tail -n 1)
+	else
+		_IU_ROUTE=
+		if route -n add -host "${_IU_IP}" -interface "${_IU_DEV}" > /dev/null 2>&1; then
+			_IU_ROUTE=yes
+		fi
+		ping -c 2 -t 3 "${_IU_IP}" > /dev/null 2>&1
+		_IU_MAC=$(arp -n "${_IU_IP}" 2> /dev/null | \
+		    sed -n -E "s/^.* at ([0-9a-f]{2}(:[0-9a-f]{2}){5}) on ${_IU_DEV} .*/\1/p" | head -n 1)
+		# leave no trace, the address may become the firewall's own: the
+		# ARP entry first, as it hangs off the host route
+		arp -d "${_IU_IP}" > /dev/null 2>&1
+		[ -n "${_IU_ROUTE}" ] && route -n delete -host "${_IU_IP}" > /dev/null 2>&1
+	fi
+	[ -n "${_IU_MAC}" ] || return 1
+	echo "${_IU_MAC}"
+}
+
+# opnsense_lan_problem: what is wrong with the installed system's LAN
+# address where it is being installed, as the Final Configuration menu says
+# it: its network is in use on WAN, or another device on the LAN has the
+# address; nothing when neither
+opnsense_lan_problem()
+{
+	if _LP=$(opnsense_lan_conflict); then
+		echo "${_LP% *} is in use on WAN"
+	elif _LP=$(opnsense_lan_in_use); then
+		echo "${_LP% *} is used by ${_LP#* } on LAN"
+	fi
+}
+
+# opnsense_lan_in_use: another device on the LAN already has the installed
+# system's LAN address: prints "<address> <MAC address>"
+opnsense_lan_in_use()
+{
+	IFS='|' read _LU_IP _LU_PREFIX _LU_WANIF _LU_LANIF <<EOF
+$(opnsense_lan_current)
+EOF
+	_LU_MAC=$(opnsense_ip_in_use "${_LU_IP}" "${_LU_LANIF}") || return 1
+	echo "${_LU_IP} ${_LU_MAC}"
 }
 
 # opnsense_wan_network <device>: "<address> <0xnetmask>" the live system has
@@ -201,7 +263,7 @@ opnsense_overlap()
 # address
 opnsense_lan_conflict()
 {
-	IFS='|' read _LC_IP _LC_PREFIX _LC_WANIF <<EOF
+	IFS='|' read _LC_IP _LC_PREFIX _LC_WANIF _LC_LANIF <<EOF
 $(opnsense_lan_current)
 EOF
 	_LC_INT=$(opnsense_ip2int "${_LC_IP}") || return 1

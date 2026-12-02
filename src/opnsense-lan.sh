@@ -73,11 +73,17 @@ check()
 	_WAN=$(opnsense_wan_network "${WANIF}")
 	if [ -n "${_WAN}" ] && opnsense_overlap ${_ADDR} ${_PREFIX} ${_WAN}; then
 		echo "$(opnsense_int2ip ${_NET})/${_PREFIX} overlaps the WAN network (WAN has ${_WAN% *}): choose another network."
+		return
+	fi
+	# last, as it asks the network (a few seconds): another device already
+	# has the address
+	if _MAC=$(opnsense_ip_in_use "${_ADDR}" "${LANIF}"); then
+		echo "${_ADDR} is already used by another device on the LAN (${_MAC}): choose another address."
 	fi
 }
 
-# current LAN address, prefix and WAN device of the installed system
-IFS='|' read LANIP LANPREFIX WANIF <<EOF
+# current LAN address, prefix, WAN and LAN device of the installed system
+IFS='|' read LANIP LANPREFIX WANIF LANIF <<EOF
 $(opnsense_lan_current)
 EOF
 
@@ -93,6 +99,12 @@ QUESTION="LAN address of this firewall and prefix length\n(e.g. 192.168.10.1/24)
 CONFLICT=$(opnsense_lan_conflict)
 if [ -n "${CONFLICT}" ]; then
 	QUESTION="${CONFLICT% *} is already in use on the WAN side\n(WAN has ${CONFLICT#* }). Choose another LAN network for\nthis firewall, with its prefix length (e.g. 192.168.10.1/24):"
+else
+	# or another device on the LAN already has the address
+	INUSE=$(opnsense_lan_in_use)
+	if [ -n "${INUSE}" ]; then
+		QUESTION="${INUSE% *} is already used by another device on the LAN\n(${INUSE#* }). Choose another address for this firewall,\nwith its prefix length (e.g. 192.168.10.1/24):"
+	fi
 fi
 ANSWER=$(mktemp /tmp/lan.XXXXXX)
 
@@ -103,6 +115,8 @@ while :; do
 		exit 0
 	fi
 	VALUE=$(cat ${ANSWER})
+	bsddialog --backtitle "Indywall Installer" --title "${TITLE}" \
+	    --infobox "Checking ${VALUE}..." 3 50
 	REASON=$(check "${VALUE}")
 	[ -z "${REASON}" ] && break
 	bsddialog --backtitle "Indywall Installer" --title "${TITLE}" --ok-label "Back" \

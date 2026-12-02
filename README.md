@@ -27,7 +27,12 @@ After the system is copied, the Final Configuration menu offers:
   live system's WAN got an address inside the LAN network (the default
   network is already in use upstream), the step opens by itself after the
   root password, the menu marks it "Change required" and Complete Install
-  asks to change it.
+  asks to change it. The same happens when another device on the LAN
+  already has the address, and an address another device has is refused:
+  the installer asks for it on the LAN with ARP (devices answer even when
+  they ignore ping), through a temporary host route that it removes again;
+  for the live system's own address (the default 10.23.5.1) the kernel's
+  report of another device using it counts.
 - **GeoIP Database**: enter a MaxMind GeoLite2 account ID and license key
   for country blocking (`opnsense-geoip.sh`). The Indywall plugin then
   downloads the database at first boot and keeps it current daily.
