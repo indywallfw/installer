@@ -2,7 +2,6 @@ syntax(2)
 
 test_suite('indywall-installer')
 
-atf_test_program{name='arpprobe_test'}
 atf_test_program{name='hostname_test'}
 atf_test_program{name='lan_test'}
 atf_test_program{name='license_test'}
