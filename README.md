@@ -23,7 +23,11 @@ After the system is copied, the Final Configuration menu offers:
   network (`.100` to `.199` of the address's /24, or `.10` to `.99` when
   the firewall's own address is in that range). Prefix lengths 8 to 24
   are accepted; a network that overlaps the WAN address the live system
-  has is refused. IPv6 on LAN (tracking WAN) is not changed.
+  has is refused. IPv6 on LAN (tracking WAN) is not changed. When the
+  live system's WAN got an address inside the LAN network (the default
+  network is already in use upstream), the step opens by itself after the
+  root password, the menu marks it "Change required" and Complete Install
+  asks to change it.
 - **GeoIP Database**: enter a MaxMind GeoLite2 account ID and license key
   for country blocking (`opnsense-geoip.sh`). The Indywall plugin then
   downloads the database at first boot and keeps it current daily.
