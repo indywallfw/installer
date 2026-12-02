@@ -1,0 +1,38 @@
+# Indywall: a bug fix comes with a test, and the whole test suite passed
+# with it (TESTING.md, "Test mandate"). The rules and their
+# self-test are in .github/scripts/test-required.sh. The pull request's
+# title, description and branch reach the script only as environment
+# variables, never as code.
+
+name: test-required
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  test-required:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Rules self-test
+        run: bash .github/scripts/test-required.sh --self-test
+
+      - name: A bug fix comes with a test and a full suite run
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REQUIRE_FULL_SUITE: yes
+        run: |
+          git diff --name-only "$(git merge-base "${BASE_SHA}" "${HEAD_SHA}")" "${HEAD_SHA}" | \
+              bash .github/scripts/test-required.sh
