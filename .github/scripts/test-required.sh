@@ -31,14 +31,20 @@
 #
 #   No test: <reason, at least 15 characters>
 #
+# The "Full suite: PASS ..." and "No test:" lines count in the description
+# or in a commit message of the pull request (IWQA-35): a description can
+# come out empty or as the template, depending on how the pull request was
+# opened, while the commit message is written with the change.
+#
 # A pull request is a bug fix when its branch is fix/..., bugfix/...,
 # hotfix/... (also stable-1.0/hotfix-...) or its title says fix, fixes,
 # fixed, bugfix or hotfix. Promotion and sync branches carry changes that
 # were checked on their way in and are not checked again.
 #
 #   test-required.sh             check the pull request in the environment:
-#                                PR_TITLE, PR_BODY, PR_HEAD_REF and the
-#                                changed files (one per line) on stdin
+#                                PR_TITLE, PR_BODY, PR_COMMITS (the commit
+#                                messages), PR_HEAD_REF and the changed
+#                                files (one per line) on stdin
 #   test-required.sh --self-test check the rules themselves
 #
 # TEST_PATHS (extended regular expression) overrides which files are tests.
@@ -85,7 +91,7 @@ check()
 	if [ "${REQUIRE_FULL_SUITE:-yes}" = no ]; then
 		SUITE="whole suite: this repository's tests check"
 	elif [ -z "${SUITE}" ]; then
-		echo "missing: run the whole test suite offline on the build host (tools indywall/test-all.sh, with the fix in its tree) and paste its last line, \"Full suite: PASS ...\", into the description."
+		echo "missing: run the whole test suite offline on the build host (tools indywall/test-all.sh, with the fix in its tree) and paste its last line, \"Full suite: PASS ...\", into the description or a commit message."
 		return 1
 	fi
 	if [ -n "${TESTS}" ]; then
@@ -103,6 +109,13 @@ check()
 		echo "missing: this bug fix changes code but no test. Add or change a test that fails without the fix (TESTING.md, \"Test mandate\"), or explain on a line of the description: \"No test: <reason>\"."
 	fi
 	return 1
+}
+
+# pr_text <body> <commit messages>: where the "Full suite" and "No test:"
+# lines are looked for
+pr_text()
+{
+	printf '%s\n%s\n' "${1}" "${2}"
 }
 
 # full_suite <body>: the "Full suite: PASS ..." line test-all.sh printed
@@ -166,6 +179,19 @@ self_test()
 	expect fail "fix build flag" "fix/flag" "There is no test: because\n${PASS}" 'Makefile\n'
 	# a test file alone counts as code-free
 	expect pass "fix flaky test" "fix/flaky" "" 'tests/hostname_test\n'
+	# the lines in a commit message count as well (IWQA-35): a description
+	# that came out empty or as the template does not fail a fix that has them
+	local TEMPLATE="## Summary\r\n\r\n## Tests\r\n<!-- paste the Full suite: PASS line here -->"
+	local COMMITS="IWFD-41: AdGuard follows LAN address changes\n\nTests: DnsWatchdogTest\n${PASS}\n\nCo-Authored-By: x"
+	expect pass "IWFD-41: fix the restart loop" "fix/dns" "$(pr_text "" "${COMMITS}")" 'a.php\ntests/a/DnsWatchdogTest.php\n'
+	expect pass "IWFD-41: fix the restart loop" "fix/dns" "$(pr_text "${TEMPLATE}" "${COMMITS}")" 'a.php\ntests/a/DnsWatchdogTest.php\n'
+	expect pass "fix build flag" "fix/flag" "$(pr_text "" "fix build flag\n\nNo test: build-only change, checked by the release build\n${PASS}")" 'Makefile\n'
+	expect pass "fix build flag" "fix/flag" "$(pr_text "No test: build-only change, checked by the release build" "fix build flag\n\n${PASS}")" 'Makefile\n'
+	# ... and are held to the same rules there
+	expect fail "IWFD-41: fix the restart loop" "fix/dns" "$(pr_text "${TEMPLATE}" "IWFD-41: x\n\nTests: none yet")" 'a.php\ntests/a/DnsWatchdogTest.php\n'
+	expect fail "IWFD-41: fix the restart loop" "fix/dns" "$(pr_text "" "x\n\nFull suite: FAIL in plugins (core 0050511786) on build")" 'a.php\ntests/a/DnsWatchdogTest.php\n'
+	expect fail "fix build flag" "fix/flag" "$(pr_text "" "fix build flag\n\nNo test: trivial\n${PASS}")" 'Makefile\n'
+	expect fail "IWFD-41: fix the restart loop" "fix/dns" "$(pr_text "" "${COMMITS}")" 'a.php\n'
 	# a repository whose own tests check is its whole suite (licensing)
 	REQUIRE_FULL_SUITE=no expect pass "fix token expiry" "fix/token" "" 'src/x.py\ntests/test_x.py\n'
 	REQUIRE_FULL_SUITE=no expect fail "fix token expiry" "fix/token" "" 'src/x.py\n'
@@ -178,7 +204,7 @@ if [ "${1}" = "--self-test" ]; then
 	exit $?
 fi
 
-VERDICT=$(check "${PR_TITLE}" "${PR_HEAD_REF}" "${PR_BODY}")
+VERDICT=$(check "${PR_TITLE}" "${PR_HEAD_REF}" "$(pr_text "${PR_BODY}" "${PR_COMMITS}")")
 STATUS=$?
 echo "${VERDICT}"
 if [ ${STATUS} -ne 0 ] && [ -n "${GITHUB_ACTIONS}" ]; then

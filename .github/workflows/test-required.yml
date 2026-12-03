@@ -1,8 +1,8 @@
 # Indywall: a bug fix comes with a test, and the whole test suite passed
 # with it (TESTING.md, "Test mandate"). The rules and their
 # self-test are in .github/scripts/test-required.sh. The pull request's
-# title, description and branch reach the script only as environment
-# variables, never as code.
+# title, description, commit messages and branch reach the script only as
+# environment variables, never as code.
 
 name: test-required
 
@@ -34,5 +34,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REQUIRE_FULL_SUITE: yes
         run: |
-          git diff --name-only "$(git merge-base "${BASE_SHA}" "${HEAD_SHA}")" "${HEAD_SHA}" | \
+          BASE=$(git merge-base "${BASE_SHA}" "${HEAD_SHA}")
+          # the commit messages count too (IWQA-35); passed as data, never run
+          PR_COMMITS=$(git log --format=%B "${BASE}..${HEAD_SHA}")
+          export PR_COMMITS
+          git diff --name-only "${BASE}" "${HEAD_SHA}" | \
               bash .github/scripts/test-required.sh
