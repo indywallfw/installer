@@ -24,8 +24,10 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 
-# Ask for MaxMind GeoLite2 credentials (Indywall country blocking) and
-# store them in the installed system. There is no network during the
+# Optionally ask for MaxMind GeoLite2 credentials (Indywall country
+# blocking) and store them in the installed system. Without them the
+# firewall uses the DB-IP country database from the Indywall mirror
+# (IWFD-49), so this step can be skipped. There is no network during the
 # install, so the database itself is downloaded at first boot by the
 # Indywall plugin's boot check.
 
@@ -45,7 +47,7 @@ KEYIN=
 
 while [ -z "${ACCOUNTIN}" ]; do
 	if ! bsddialog --backtitle "Indywall Installer" --title "${TITLE}" --clear "${@}" \
-	    --inputbox "Country blocking uses the free MaxMind GeoLite2\ndatabase (sign up at maxmind.com).\n\nMaxMind account ID:" 12 56 2> ${ACCOUNT}; then
+	    --inputbox "Country blocking works without an account: the\nfirewall downloads the DB-IP country database from\nthe Indywall mirror (updated monthly).\n\nOptional: a free MaxMind GeoLite2 account\n(maxmind.com) gives twice-weekly updates.\n\nMaxMind account ID (Cancel to skip):" 16 56 2> ${ACCOUNT}; then
 		rm -f ${ACCOUNT} ${KEY}
 		exit 0
 	fi

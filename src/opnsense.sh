@@ -443,7 +443,7 @@ finalconfig() {
 		"Root Password" "${ROOTPASS}" \
 		"Host Name" "Name of this system (default Indywall)" \
 		"LAN Address" "${LANADDR}" \
-		"GeoIP Database" "MaxMind key for country blocking" \
+		"GeoIP Database" "Optional MaxMind key (country blocking)" \
 		"License Key" "Indywall license key (activated online)" \
 		"Complete Install" "Confirm and exit" 2>&1 1>&5)
 	exec 5>&-
