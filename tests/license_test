@@ -183,6 +183,26 @@ geoip_store_body()
 	atf_check -o match:'GeoIP credentials stored\.' cat msg
 }
 
+atf_test_case geoip_optional
+geoip_optional_head()
+{
+	atf_set descr "the GeoIP step and its menu entry say MaxMind is optional (IWFD-49)"
+}
+geoip_optional_body()
+{
+	geoip_setup
+	answer "1|"
+	run_script opnsense-geoip
+	atf_check_equal 0 $?
+	dialogs --inputbox > box
+	atf_check -o match:'Country blocking works without an account' cat box
+	atf_check -o match:'Indywall mirror' cat box
+	atf_check -o match:'Cancel to skip' cat box
+	atf_check -s exit:1 test -e ${STUB}/setup.args
+	atf_check -o match:'"GeoIP Database" "Optional MaxMind key' \
+	    grep -F '"GeoIP Database"' $(atf_get_srcdir)/../src/opnsense.sh
+}
+
 atf_test_case geoip_cancel
 geoip_cancel_head()
 {
@@ -211,5 +231,6 @@ atf_init_test_cases()
 	atf_add_test_case license_key_with_spaces
 	atf_add_test_case geoip_no_plugin
 	atf_add_test_case geoip_store
+	atf_add_test_case geoip_optional
 	atf_add_test_case geoip_cancel
 }
